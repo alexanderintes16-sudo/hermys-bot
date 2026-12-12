@@ -112,6 +112,62 @@ def send_telegram(token: str, chat_id: str, text: str) -> bool:
     return False
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        v = float(os.environ.get(name, "").strip() or default)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+# Example offset (in pips) used to show "if your MT5 price is different" maths.
+_EXAMPLE_OFFSET_PIPS = {"XAUUSD": -50, "EURUSD": 3, "USDJPY": 3, "GBPUSD": 3, "BTCUSD": 20}
+
+
+def mt5_order_block(sig: me.Signal) -> list[str]:
+    """Tap-to-copy MT5 order lines + phone steps + distance maths."""
+    d = me.SYMBOLS[sig.symbol]["digits"]
+    e = html.escape
+    balance = _env_float("ACCOUNT_BALANCE_USD", 1000.0)
+    risk_pct = _env_float("RISK_PERCENT", 1.0)
+    suffix = os.environ.get("MT5_SYMBOL_SUFFIX", "").strip()
+    mt5_symbol = f"{sig.symbol}{suffix}"
+    lot = me.calc_lot_size(sig.symbol, balance, risk_pct, sig.sl_distance, sig.entry, rr=sig.rr or 2.0)
+    vol = "SKIP (0.01 is too big for your risk)" if lot["too_small"] else f"{lot['lots']:.2f}"
+    buy = sig.direction == "BUY"
+    sl_sign, tp_sign = ("−", "+") if buy else ("+", "−")
+    ex_price = sig.entry + me.pips_to_price(sig.symbol, _EXAMPLE_OFFSET_PIPS[sig.symbol])
+    ex_sl, ex_tp = me.mt5_levels_from_price(sig.direction, ex_price, sig.sl_distance, sig.tp_distance, d)
+    if me.SYMBOLS[sig.symbol]["proxy_note"] and sig.symbol == "XAUUSD":
+        # Yahoo gold is a futures proxy: absolute levels would be off by a few dollars.
+        sl_txt = f"your price {sl_sign} {sig.sl_distance:.{d}f}"
+        tp_txt = f"your price {tp_sign} {sig.tp_distance:.{d}f}"
+    else:
+        sl_txt, tp_txt = f"{sig.stop_loss:.{d}f}", f"{sig.take_profit:.{d}f}"
+    block = (f"Symbol:      {mt5_symbol}\n"
+             f"Order:       {sig.direction} · Market Execution\n"
+             f"Volume:      {vol}\n"
+             f"Stop Loss:   {sl_txt}\n"
+             f"Take Profit: {tp_txt}")
+    lines = [
+        "📲 <b>MT5 ORDER</b> (tap the box to copy)",
+        f"<pre>{e(block)}</pre>",
+        f"<b>In the MT5 app:</b> Quotes → {e(mt5_symbol)} → Trade → Market Execution → "
+        f"type Volume, Stop Loss, Take Profit → <b>{'BUY' if buy else 'SELL'} by Market</b>.",
+        "",
+        "📏 <b>If MT5 shows a different price, keep these distances:</b>",
+        f"SL = your price {sl_sign} <code>{sig.sl_distance:.{d}f}</code> · "
+        f"TP = your price {tp_sign} <code>{sig.tp_distance:.{d}f}</code>",
+        f"Example: MT5 shows {ex_price:.{d}f} → SL <code>{ex_sl:.{d}f}</code> · TP <code>{ex_tp:.{d}f}</code>",
+        f"<i>Volume is for a ${balance:,.0f} balance at {risk_pct:g}% risk "
+        f"(${lot['risk_usd']:,.2f} max loss).</i>",
+    ]
+    if lot["too_small"]:
+        lines.append(f"⚠️ Even 0.01 lot would risk ${lot['min_lot_risk_usd']:,.2f}, more than your "
+                     f"${lot['risk_usd']:,.2f} limit. Skipping is the safe choice.")
+    return lines
+
+
 def format_alert(sig: me.Signal, session: dict, risk_flag: str, ai_brief: str | None,
                  next_news: str | None = None) -> str:
     d = me.SYMBOLS[sig.symbol]["digits"]
@@ -121,15 +177,13 @@ def format_alert(sig: me.Signal, session: dict, risk_flag: str, ai_brief: str | 
     pips_tp = me.price_to_pips(sig.symbol, sig.tp_distance)
     htf = ", ".join(f"{k} {v}" for k, v in sig.htf_trends.items())
     lines = [
-        f"{icon} <b>{e(sig.label)}</b>",
-        f"<b>{e(sig.symbol)}</b> · {e(sig.timeframe)} · {e(me.SYMBOLS[sig.symbol]['name'])}",
+        f"{icon} <b>{sig.direction} {e(sig.symbol)}</b> · {e(sig.timeframe)} · {e(sig.label)}",
         "",
-        f"<b>Direction:</b> {sig.direction}",
-        f"<b>Entry:</b> <code>{sig.entry:.{d}f}</code>",
-        f"<b>Stop Loss:</b> <code>{sig.stop_loss:.{d}f}</code>  ({pips_sl:,.1f} pips)",
-        f"<b>Take Profit:</b> <code>{sig.take_profit:.{d}f}</code>  ({pips_tp:,.1f} pips)",
-        f"<b>R:R:</b> 1:{sig.rr} · <b>RSI:</b> {sig.rsi} · <b>ATR:</b> {sig.atr}",
-        f"<b>HTF filter:</b> {e(htf)}",
+        *mt5_order_block(sig),
+        "",
+        "<b>Why:</b>",
+        f"Entry {sig.entry:.{d}f} · SL {pips_sl:,.1f} pips · TP {pips_tp:,.1f} pips · R:R 1:{sig.rr}",
+        f"RSI {sig.rsi} · ATR {sig.atr} · bigger trend: {e(htf)}",
         "",
         f"🕰 <b>Manila:</b> {e(session['manila_time'])}",
         f"<b>Session:</b> {e(session['headline'])} – {e(session['note'])}",
@@ -143,8 +197,7 @@ def format_alert(sig: me.Signal, session: dict, risk_flag: str, ai_brief: str | 
     if note:
         lines += ["", f"ℹ️ {e(note)}"]
     lines += ["", f"Candle: {e(sig.candle_time_utc or '')}",
-              "⚠️ <i>Educational signal, not financial advice. Size with the lot calculator "
-              "and test on demo first.</i>"]
+              "⚠️ <i>Educational signal, not financial advice. Practise on your demo account first.</i>"]
     return "\n".join(lines)
 
 

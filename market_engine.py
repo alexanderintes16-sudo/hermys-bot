@@ -49,7 +49,7 @@ SYMBOLS: Dict[str, dict] = {
         "contract_size": 100,        # 1 lot = 100 oz
         "quote": "USD",
         "proxy_note": "Yahoo GC=F is a gold FUTURES price and usually sits a few "
-                      "dollars above MT5 spot XAUUSD. Use the SL/TP *distances* "
+                      "dollars above MT5 spot XAUUSD. Use the SL/TP distances "
                       "on your MT5 price.",
     },
     "EURUSD": {
@@ -471,6 +471,14 @@ def calc_lot_size(symbol: str, balance_usd: float, risk_pct: float,
     result["actual_risk_usd"] = lots * loss_per_lot
     result["tp_gain_usd"] = lots * loss_per_lot * max(rr, MIN_RR)
     return result
+
+
+def mt5_levels_from_price(direction: str, mt5_price: float, sl_distance: float,
+                          tp_distance: float, digits: int) -> Tuple[float, float]:
+    """Re-anchor SL/TP to the price your MT5 actually shows (same distances)."""
+    if direction == "BUY":
+        return round(mt5_price - sl_distance, digits), round(mt5_price + tp_distance, digits)
+    return round(mt5_price + sl_distance, digits), round(mt5_price - tp_distance, digits)
 
 
 def pips_to_price(symbol: str, pips: float) -> float:

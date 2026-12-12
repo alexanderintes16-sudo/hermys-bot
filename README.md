@@ -145,6 +145,23 @@ Good to know:
 * On public repos, GitHub **pauses schedules after 60 days with no repository activity**. If alerts stop, open **Actions** and re-enable the workflow, or make any small commit.
 * If Yahoo blocks GitHub's servers for a while, the run logs show "data error" and the bot catches up on the next run. It never invents prices.
 
+### Step 6b (optional): Make alert lot sizes match your account
+
+Each Telegram alert includes a tap-to-copy **MT5 ORDER** box with the Volume (lot size) already
+worked out. By default it assumes a $1,000 balance at 1% risk. To change that:
+
+1. Repo → **Settings** → **Secrets and variables** → **Actions** → **Variables** tab → **New repository variable**.
+2. Add any of these:
+   * `ACCOUNT_BALANCE_USD` → your MT5 demo balance in USD, e.g. `5000`
+   * `RISK_PERCENT` → how much to risk per trade, e.g. `1`
+   * `MT5_SYMBOL_SUFFIX` → only if your MT5 symbols have an ending, e.g. `+` when Market Watch shows `XAUUSD+`
+
+These are **Variables**, not Secrets, because they're not private.
+
+**Gold:** Yahoo's gold price is a futures price a few dollars away from Vantage's XAUUSD, so the
+gold box shows `Stop Loss: your price − 13.50` style distances instead of fixed prices, plus a
+worked example. On the dashboard ticket, type your MT5 price and the app calculates the exact SL/TP.
+
 ### Step 7: Deploy the dashboard on Streamlit Community Cloud
 
 1. Go to **share.streamlit.io** → **Continue with GitHub** → authorize.

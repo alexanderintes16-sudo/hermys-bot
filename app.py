@@ -508,8 +508,20 @@ def render_terminal():
                          f"${lot['risk_usd']:,.2f}. Skip this trade or raise balance/risk.")
             if sig.stale:
                 st.warning("Latest candle is old (market closed or delayed). Do not act on it.")
-            st.caption("Your MT5 price will differ slightly from Yahoo. If it does, keep the "
-                       "same SL/TP *distances* from your actual fill price.")
+            st.markdown("**📲 Put it in MT5 (phone app)**")
+            st.markdown(f"Quotes → **{symbol}** → Trade → *Market Execution* → Volume **{lot['lots']:.2f}** "
+                        f"→ set Stop Loss and Take Profit → **{sig.direction} by Market**.")
+            mt5_px = st.number_input(
+                f"Your MT5 {'Ask' if sig.direction == 'BUY' else 'Bid'} price for {symbol}",
+                min_value=0.0, value=float(sig.entry), step=me.SYMBOLS[symbol]["pip_size"],
+                format=f"%.{digits}f", key=f"mt5px_{symbol}_{timeframe}_{sig.candle_time_utc}",
+                help="Type the price you see in MT5. The app moves SL and TP to match it, "
+                     "keeping the same distances. This matters most for Gold.")
+            my_sl, my_tp = me.mt5_levels_from_price(sig.direction, mt5_px, sig.sl_distance,
+                                                    sig.tp_distance, digits)
+            st.code(f"Stop Loss:   {my_sl:.{digits}f}\nTake Profit: {my_tp:.{digits}f}", language="text")
+            st.caption(f"SL is {fmt(sig.sl_distance, digits)} and TP is {fmt(sig.tp_distance, digits)} "
+                       "away from your price.")
             if st.button("📓 Log this signal to journal", width="stretch"):
                 add_journal_row({
                     "Logged (Manila)": sess["manila_dt"].strftime("%Y-%m-%d %H:%M"),

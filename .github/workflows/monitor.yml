@@ -63,6 +63,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          ACCOUNT_BALANCE_USD: ${{ vars.ACCOUNT_BALANCE_USD }}
+          RISK_PERCENT: ${{ vars.RISK_PERCENT }}
+          MT5_SYMBOL_SUFFIX: ${{ vars.MT5_SYMBOL_SUFFIX }}
           ALERT_STATE_FILE: state/alert_state.json
         run: python monitor.py ${{ inputs.test_telegram && '--test-telegram' || '' }}
 
