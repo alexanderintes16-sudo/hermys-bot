@@ -13,6 +13,15 @@ your MT5 phone app, because it's the same account.
 
 No tap = no trade. Taps on alerts older than 45 minutes are refused.
 
+## Fully automatic mode (no tap)
+Set the input `RequireTelegramTap` = **false**. The robot then opens **every** alert the bot sends
+by itself, and Telegram still tells you what it did. You can leave `TelegramBotToken` and
+`TelegramChatId` empty in this mode, but filling them in gives you the "Placed on MT5" messages.
+
+For a laptop: keep it plugged in, set Windows **Settings → System → Power → Screen and sleep →
+"When plugged in, put my device to sleep after" = Never**, keep Wi-Fi on and MT5 open. If the laptop
+sleeps or is closed, the robot stops and misses alerts (they still arrive on Telegram).
+
 ## What it does
 * Every minute it checks Telegram for your taps and reads the bot's public results file
   `https://raw.githubusercontent.com/<you>/<repo>/bot-data/tracker.json` for the alert's levels.
