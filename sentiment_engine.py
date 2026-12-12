@@ -324,3 +324,75 @@ def get_news_risk(api_key: Optional[str] = None, limit: int = 5) -> dict:
     fg = fetch_fear_greed()
     ai = ai_market_brief(news["headlines"], fg, api_key=api_key)
     return {"news": news, "fear_greed": fg, "ai": ai}
+
+
+# --------------------------------------------------------------------------- #
+# Economic calendar: pause alerts around high-impact news
+# --------------------------------------------------------------------------- #
+# Free weekly calendar published by Forex Factory's data feed (no key needed).
+CALENDAR_URLS = [
+    "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+]
+SYMBOL_CURRENCIES = {
+    "XAUUSD": ["USD"], "EURUSD": ["EUR", "USD"], "USDJPY": ["USD", "JPY"],
+    "GBPUSD": ["GBP", "USD"], "BTCUSD": ["USD"],
+}
+NEWS_PAUSE_BEFORE = timedelta(minutes=30)
+NEWS_PAUSE_AFTER = timedelta(minutes=30)
+
+
+def fetch_calendar() -> dict:
+    """This week's economic events. Never raises."""
+    for url in CALENDAR_URLS:
+        try:
+            r = requests.get(url, headers=HTTP_HEADERS, timeout=HTTP_TIMEOUT)
+            r.raise_for_status()
+            events = []
+            for e in r.json():
+                try:
+                    when = datetime.fromisoformat(str(e["date"]).replace("Z", "+00:00"))
+                except Exception:  # noqa: BLE001
+                    continue
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                events.append({
+                    "title": _clean(str(e.get("title", "")), 120),
+                    "currency": str(e.get("country", "")).upper(),
+                    "impact": str(e.get("impact", "")).title(),
+                    "time_utc": when.astimezone(timezone.utc),
+                    "forecast": e.get("forecast") or "",
+                    "previous": e.get("previous") or "",
+                })
+            events.sort(key=lambda x: x["time_utc"])
+            return {"ok": True, "events": events}
+        except Exception as e:  # noqa: BLE001
+            last = f"{type(e).__name__}"
+    return {"ok": False, "events": [], "error": f"Economic calendar unavailable ({last})"}
+
+
+def high_impact_events(calendar: dict, currencies: Optional[List[str]] = None) -> List[dict]:
+    evs = [e for e in calendar.get("events", []) if e["impact"] == "High"]
+    if currencies:
+        evs = [e for e in evs if e["currency"] in currencies]
+    return evs
+
+
+def news_pause_status(symbol: str, calendar: dict, now_utc: Optional[datetime] = None) -> dict:
+    """Is `symbol` inside a high-impact news window right now? What's next?"""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    evs = high_impact_events(calendar, SYMBOL_CURRENCIES.get(symbol))
+    active = [e for e in evs
+              if e["time_utc"] - NEWS_PAUSE_BEFORE <= now_utc <= e["time_utc"] + NEWS_PAUSE_AFTER]
+    upcoming = [e for e in evs if e["time_utc"] > now_utc]
+    nxt = upcoming[0] if upcoming else None
+    return {"paused": bool(active), "active": active, "next": nxt,
+            "calendar_ok": calendar.get("ok", False)}
+
+
+def describe_event(e: dict, now_utc: Optional[datetime] = None) -> str:
+    now_utc = now_utc or datetime.now(timezone.utc)
+    delta = e["time_utc"] - now_utc
+    mins = int(abs(delta.total_seconds()) // 60)
+    rel = f"in {mins // 60}h {mins % 60}m" if delta.total_seconds() > 0 else f"{mins // 60}h {mins % 60}m ago"
+    t = e["time_utc"].astimezone(MANILA_TZ).strftime("%a %I:%M %p")
+    return f"{e['currency']} {e['title']} · {t} Manila ({rel})"

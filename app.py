@@ -27,6 +27,7 @@ import streamlit as st
 
 import backtest_engine as bt
 import guide
+import tracker as tk
 import market_engine as me
 import sentiment_engine as se
 
@@ -129,6 +130,34 @@ def load_usd_php():
 @st.cache_data(ttl=600, show_spinner=False)
 def load_news():
     return se.fetch_headlines(limit=5)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_calendar():
+    return se.fetch_calendar()
+
+
+def bot_data_url() -> str:
+    explicit = get_secret("BOT_DATA_URL")
+    if explicit:
+        return explicit
+    repo = get_secret("GITHUB_REPO") or "alexanderintes16-sudo/hermys-bot"
+    return f"https://raw.githubusercontent.com/{repo}/bot-data/tracker.json"
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_bot_tracker(url: str):
+    try:
+        r = requests.get(url, timeout=10)
+        if r.status_code == 404:
+            return {"ok": False, "error": "no results yet: the bot creates this after its first alert"}
+        r.raise_for_status()
+        data = r.json()
+        if not isinstance(data, dict) or "closed" not in data:
+            return {"ok": False, "error": "results file has an unexpected format"}
+        return {"ok": True, "data": data}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"could not load bot results ({type(e).__name__})"}
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -381,6 +410,14 @@ def render_terminal():
         unsafe_allow_html=True,
     )
 
+    pause = se.news_pause_status(symbol, load_calendar(), now)
+    if pause["paused"]:
+        ev = pause["active"][0]
+        st.error(f"📅 **Big news window:** {se.describe_event(ev, now)}. Prices can jump and spreads "
+                 "widen, so the Telegram bot holds alerts for this market from 30 min before to 30 min "
+                 "after. Better to wait.")
+    elif pause["next"] is not None and (pause["next"]["time_utc"] - now).total_seconds() < 3 * 3600:
+        st.warning(f"📅 Big news soon: {se.describe_event(pause['next'], now)}.")
     if sess["rollover_warning"]:
         st.error("🕓 Rollover window (04:30–06:30 Manila): MT5 spreads widen and swaps apply. "
                  "Signals during this window are unreliable.")
@@ -655,6 +692,28 @@ with tab_news:
         else:
             st.info(fng.get("error", "Fear & Greed unavailable."))
 
+    st.markdown("#### 📅 Big news this week (high impact)")
+    cal = load_calendar()
+    if not cal["ok"]:
+        st.info(cal.get("error", "Economic calendar unavailable.") + " The news pause is off until it loads.")
+    else:
+        now_c = datetime.now(timezone.utc)
+        rel = sorted({c for v in se.SYMBOL_CURRENCIES.values() for c in v})
+        evs = [e for e in se.high_impact_events(cal, rel)
+               if e["time_utc"] >= now_c - se.NEWS_PAUSE_AFTER][:12]
+        if not evs:
+            st.success("No more high-impact news for USD, EUR, GBP or JPY this week.")
+        else:
+            st.dataframe(pd.DataFrame([{
+                "When (Manila)": e["time_utc"].astimezone(se.MANILA_TZ).strftime("%a %d %b %I:%M %p"),
+                "Currency": e["currency"], "Event": e["title"],
+                "Forecast": e["forecast"], "Previous": e["previous"],
+                "Status": ("⛔ NOW (alerts paused)" if e["time_utc"] - se.NEWS_PAUSE_BEFORE <= now_c
+                           <= e["time_utc"] + se.NEWS_PAUSE_AFTER else "upcoming"),
+            } for e in evs]), hide_index=True, width="stretch")
+            st.caption("The Telegram bot holds alerts for affected markets from 30 min before to 30 min "
+                       "after each of these. USD news affects every market here, including Gold and BTC.")
+
     st.markdown("#### 🧠 AI Market Brief")
     news = load_news()
     titles = tuple(h["title"] for h in news["headlines"])
@@ -682,6 +741,49 @@ with tab_news:
 
 # ---------------------------- Journal -------------------------------------- #
 with tab_journal:
+    st.markdown("#### 🤖 Bot auto-tracker: how the Telegram alerts actually did")
+    st.caption("The bot follows every alert it sends and records whether Take Profit or Stop Loss was "
+               "hit first. Paper results on Yahoo prices: your MT5 fills may differ a little.")
+    bt_res = load_bot_tracker(bot_data_url())
+    if not bt_res["ok"]:
+        st.info(f"Bot results: {bt_res['error']}.")
+    else:
+        book = bt_res["data"]
+        s_ = tk.stats(book)
+        q1, q2, q3, q4 = st.columns(4)
+        q1.metric("Alerts finished", s_["closed"], f"{s_['open']} still open", delta_color="off")
+        q2.metric("Wins / Losses", f"{s_['wins']} / {s_['losses']}",
+                  f"{s_['expired']} expired" if s_["expired"] else None, delta_color="off")
+        q3.metric("Win rate", f"{s_['win_rate']}%" if s_["win_rate"] is not None else "—",
+                  "need > 33.3% at 1:2", delta_color="off")
+        risk_usd_b = st.session_state.balance_usd * st.session_state.risk_pct / 100
+        q4.metric("Total result", f"{s_['total_r']:+.2f} R", f"${s_['total_r'] * risk_usd_b:+,.2f} at your risk",
+                  delta_color="normal" if s_["total_r"] >= 0 else "inverse")
+
+        def _rows(items, closed=False):
+            out = []
+            for t in items:
+                row = {"Opened (Manila)": datetime.fromisoformat(t["opened_utc"]).astimezone(se.MANILA_TZ)
+                       .strftime("%Y-%m-%d %H:%M"), "Symbol": t["symbol"], "TF": t["timeframe"],
+                       "Direction": t["direction"], "Entry": t["entry"], "Stop Loss": t["stop_loss"],
+                       "Take Profit": t["take_profit"]}
+                if closed:
+                    row.update({"Result": t["outcome"], "R": t["r"],
+                                "Closed (Manila)": datetime.fromisoformat(t["closed_utc"])
+                                .astimezone(se.MANILA_TZ).strftime("%Y-%m-%d %H:%M")})
+                out.append(row)
+            return pd.DataFrame(out)
+
+        if book["open"]:
+            st.markdown("**Being followed now**")
+            st.dataframe(_rows(book["open"]), hide_index=True, width="stretch")
+        if book["closed"]:
+            with st.expander(f"Finished alerts ({len(book['closed'])})", expanded=False):
+                st.dataframe(_rows(list(reversed(book["closed"])), closed=True), hide_index=True, width="stretch")
+        if not book["open"] and not book["closed"]:
+            st.info("No alerts tracked yet. Results appear here after the first Telegram alert.")
+    st.divider()
+
     st.markdown("#### 📓 Signal & Demo Trade Journal (Vantage demo)")
     st.caption("Log signals, then update Status / Exit / P/L when the demo trade closes. "
                "On Streamlit Cloud the server disk is temporary: **download the CSV** after "

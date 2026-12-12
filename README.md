@@ -32,6 +32,7 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 | `sentiment_engine.py` | Manila session clock and rollover warning, RSS headlines, Crypto Fear & Greed, optional Gemini AI brief and risk flag |
 | `backtest_engine.py` | Replays the BUY/SELL rules over past candles (60 days on 15m, 2 years on 1h/4h, 10 years on 1d) and reports win rate, total R, profit factor and drawdown |
 | `guide.py` | The plain-language **Start Here** tab (glossary, alert checklist, safety rules) |
+| `tracker.py` | Auto-tracker: follows every sent alert to WIN / LOSS and keeps the bot's scorecard |
 | `monitor.py` | Standalone Telegram alert worker for GitHub Actions |
 | `requirements.txt` | Pinned dependencies |
 | `.github/workflows/monitor.yml` | Runs `monitor.py` every 15 minutes, 24/7, for free |
@@ -49,14 +50,22 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 * **Gold** uses `GC=F` (COMEX futures), which normally trades a few dollars above MT5 spot XAUUSD. Use the SL/TP **distances** (shown in price and pips) from your real MT5 price.
 * **Lot size** = (balance × risk%) ÷ (SL distance × contract size), rounded **down** to 0.01. If even 0.01 lot risks more than your limit, the app says so. Check your broker's contract size in MT5 → Market Watch → right-click the symbol → Specification (you can override it in the calculator).
 
-### How the bot remembers what it already sent (4-hour dedupe)
+### Auto-tracking, news pause and the bot's memory
 
-GitHub Actions runners are wiped after every run, so `monitor.py` keeps its memory in
-`state/alert_state.json`, and the workflow **restores it from the GitHub Actions cache before the
-scan and saves it back after**. I chose the cache over committing the file to the repo because a
-commit every time an alert fires would make Streamlit Cloud redeploy your dashboard (and wipe any
-open journal session). The key is `symbol | timeframe | direction`, so a 1h BUY on Gold and a 4h
-BUY on Gold are tracked separately. If the cache is ever lost, the worst case is one repeated alert.
+* **Auto-tracking:** every alert the bot sends is followed as a paper trade on 15-minute candles.
+  When Take Profit or Stop Loss is reached (SL counts first if one candle hits both, and trades
+  expire after 7 days), you get a ✅ WIN / ❌ LOSS message with the bot's running score. The
+  dashboard's **📓 Journal** tab shows the same scorecard.
+* **News pause:** using the free Forex Factory weekly calendar, alerts are held from 30 minutes
+  before to 30 minutes after high-impact USD/EUR/GBP/JPY news for the affected markets (USD news
+  affects all five). Each alert also shows the next big news. If the calendar can't be loaded, the
+  bot carries on without the pause and says so in the run log.
+* **Memory:** GitHub wipes its machines after every run, so the bot keeps `alert_state.json`
+  (4-hour dedupe) and `tracker.json` (results) on its own **`bot-data`** branch, which the workflow
+  updates only when something changes. Streamlit only deploys `main`, so this never restarts your
+  dashboard. The dashboard reads the results from
+  `https://raw.githubusercontent.com/<you>/<repo>/bot-data/tracker.json`. If your repo isn't
+  `alexanderintes16-sudo/hermys-bot`, add `GITHUB_REPO = "you/your-repo"` to the Streamlit secrets.
 
 ---
 

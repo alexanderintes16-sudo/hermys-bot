@@ -23,21 +23,23 @@ def render_guide() -> None:
         "| 🧮 **Lot Size Calculator** | Tells you how big a trade to open so one loss stays small | **Before every trade**, and to set your balance and risk % |\n"
         "| 📰 **News · Sessions · AI** | Which markets are open in Manila right now, latest headlines, mood of the market | Before trading, to avoid big news and bad hours |\n"
         "| 🧪 **Backtest** | Shows how the signals did in the past | Once a week, to decide which markets are worth following |\n"
-        "| 📓 **Journal** | Your diary of demo trades and your real win rate | After each trade closes |"
+        "| 📓 **Journal** | The bot's own scorecard (every alert followed to WIN/LOSS automatically) plus your diary of demo trades | After each trade closes, and weekly to see if the alerts are working |"
     )
 
     st.markdown("#### ✅ What to do when a Telegram alert arrives")
     st.markdown(
         "1. **Check the time.** If it's 4:30–6:30 AM Manila, skip it: spreads are wide then.\n"
-        "2. **Check the AI risk flag** in the alert. If it says **CAUTION**, big news is around: skip, or use a smaller size.\n"
-        "3. **Open the Terminal tab**, pick the same symbol and timeframe, and look at the ticket.\n"
-        "4. **Check the lot size.** If it says *0.01 exceeds risk – SKIP*, your account is too small for that stop. Skip it.\n"
-        "5. **In MT5 (demo):** New Order → choose the symbol → *Market Execution* → type the **lot**, "
+        "2. **Check for big news.** The bot already holds alerts 30 min before and after major news "
+        "(NFP, CPI, rate decisions). The alert also shows the *next* big news: if it's less than an hour away, consider skipping.\n"
+        "3. **Check the AI risk flag** in the alert. If it says **CAUTION**, big news is around: skip, or use a smaller size.\n"
+        "4. **Open the Terminal tab**, pick the same symbol and timeframe, and look at the ticket.\n"
+        "5. **Check the lot size.** If it says *0.01 exceeds risk – SKIP*, your account is too small for that stop. Skip it.\n"
+        "6. **In MT5 (demo):** New Order → choose the symbol → *Market Execution* → type the **lot**, "
         "**Stop Loss** and **Take Profit** → Buy or Sell.\n"
-        "6. **Gold tip:** the app's gold price is a few dollars different from Vantage's. Keep the same "
+        "7. **Gold tip:** the app's gold price is a few dollars different from Vantage's. Keep the same "
         "*distance*: if the ticket says SL is $8.50 below entry, put your SL $8.50 below **your** fill price.\n"
-        "7. **Log it** in the Journal, and update it to WIN or LOSS when MT5 closes the trade.\n"
-        "8. **Don't touch it** in between. Let the Stop Loss or Take Profit do the work."
+        "8. **Log it** in the Journal, and update it to WIN or LOSS when MT5 closes the trade. (The bot also tracks every alert by itself and messages you ✅ WIN or ❌ LOSS.)\n"
+        "9. **Don't touch it** in between. Let the Stop Loss or Take Profit do the work."
     )
 
     st.markdown("#### 🚦 Reading a signal")
@@ -70,6 +72,8 @@ def render_guide() -> None:
         "Fear & Greed Index": "A 0–100 mood meter for crypto. Low = people are scared; high = people are greedy.",
         "AI Risk Flag": "Gemini reads the latest headlines. NORMAL = calm; CAUTION = big news or volatility; TREND SHIFT = the market's direction may be changing.",
         "Profit factor": "Money won ÷ money lost in the backtest. Above 1 = profitable; above 1.5 = good.",
+        "Auto-tracker": "After each alert, the bot watches prices and tells you on Telegram whether Take Profit (✅ WIN) or Stop Loss (❌ LOSS) came first, with a running score.",
+        "News pause": "High-impact news (like US jobs data, inflation, interest-rate decisions) makes prices jump unpredictably. The bot stays quiet for 30 minutes before and after.",
         "Drawdown": "The biggest drop from a high point in the backtest. It tells you how bad a losing streak can feel.",
     }
     for term, meaning in terms.items():

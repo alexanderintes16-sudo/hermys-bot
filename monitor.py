@@ -45,6 +45,7 @@ import requests
 
 import market_engine as me
 import sentiment_engine as se
+import tracker as tk
 
 SCAN_TIMEFRAMES = ["1h", "4h"]
 DEDUPE_WINDOW = timedelta(hours=4)
@@ -111,7 +112,8 @@ def send_telegram(token: str, chat_id: str, text: str) -> bool:
     return False
 
 
-def format_alert(sig: me.Signal, session: dict, risk_flag: str, ai_brief: str | None) -> str:
+def format_alert(sig: me.Signal, session: dict, risk_flag: str, ai_brief: str | None,
+                 next_news: str | None = None) -> str:
     d = me.SYMBOLS[sig.symbol]["digits"]
     e = html.escape
     icon = "🟢" if sig.direction == "BUY" else "🔴"
@@ -135,6 +137,8 @@ def format_alert(sig: me.Signal, session: dict, risk_flag: str, ai_brief: str | 
     ]
     if ai_brief:
         lines.append(f"<i>{e(ai_brief)}</i>")
+    if next_news:
+        lines.append(f"📅 <b>Next big news:</b> {e(next_news)}")
     note = me.SYMBOLS[sig.symbol]["proxy_note"]
     if note:
         lines += ["", f"ℹ️ {e(note)}"]
@@ -153,6 +157,60 @@ def write_summary(lines: list[str]) -> None:
             fh.write("\n".join(lines) + "\n")
     except Exception:  # noqa: BLE001
         pass
+
+
+# --------------------------------------------------------------------------- #
+# Auto-tracking of sent alerts
+# --------------------------------------------------------------------------- #
+def format_result(t: dict, book: dict) -> str:
+    e = html.escape
+    d = me.SYMBOLS[t["symbol"]]["digits"]
+    icon = {"WIN": "✅", "LOSS": "❌", "EXPIRED": "⌛"}[t["outcome"]]
+    what = {"WIN": "hit Take Profit", "LOSS": "hit Stop Loss",
+            "EXPIRED": "closed after 7 days without hitting SL or TP"}[t["outcome"]]
+    opened = datetime.fromisoformat(t["opened_utc"]).astimezone(se.MANILA_TZ)
+    return "\n".join([
+        f"{icon} <b>{t['outcome']}</b>: {e(t['symbol'])} {e(t['timeframe'])} {t['direction']} {what}",
+        f"Entry <code>{t['entry']:.{d}f}</code> → exit <code>{float(t['exit']):.{d}f}</code> · "
+        f"result <b>{float(t['r']):+.2f}R</b>",
+        f"Alert sent {opened:%a %d %b %I:%M %p} Manila",
+        "",
+        f"📊 {e(tk.stats_line(book))}",
+        "<i>Paper result on Yahoo prices (your MT5 fill may differ). Educational only.</i>",
+    ])
+
+
+def follow_open_trades(book: dict, now: datetime, token: str, chat_id: str, dry_run: bool) -> int:
+    """Check every open tracked alert against fresh 15m candles."""
+    if not book["open"]:
+        return 0
+    closed = 0
+    still_open = []
+    candles_cache: dict = {}
+    for t in book["open"]:
+        sym = t["symbol"]
+        try:
+            if sym not in candles_cache:
+                candles_cache[sym] = me.fetch_ohlcv(sym, "15m")
+            result = tk.check_trade(t, candles_cache[sym], now)
+        except Exception as e:  # noqa: BLE001
+            print(f"[tracker] {t['id']}: could not check ({e}); will retry next run")
+            still_open.append(t)
+            continue
+        if result is None:
+            still_open.append(t)
+            continue
+        book["closed"].append(result)
+        book["open"] = [x for x in book["open"] if x["id"] != t["id"]]  # keeps the stats line right
+        closed += 1
+        text = format_result(result, book)
+        print(f"[tracker] {result['id']} -> {result['outcome']} {result['r']:+.2f}R")
+        if dry_run:
+            print("----- DRY RUN RESULT -----\n" + text)
+        elif not send_telegram(token, chat_id, text):
+            print("[tracker] result message failed to send (result is still recorded)")
+    book["open"] = still_open
+    return closed
 
 
 # --------------------------------------------------------------------------- #
@@ -187,6 +245,11 @@ def main() -> int:
 
     state_path = Path(args.state)
     state = load_state(state_path)
+    tracker_path = state_path.parent / "tracker.json"
+    book = tk.load_tracker(tracker_path)
+    calendar = se.fetch_calendar()
+    if not calendar["ok"]:
+        print(f"[news] {calendar.get('error')}: news pause disabled this run")
 
     fx_open = me.is_forex_market_open(now)
     symbols = [s for s in me.SYMBOLS if me.is_symbol_market_open(s, now)]
@@ -222,6 +285,9 @@ def main() -> int:
                     note = "stale candle, not alerted"
                 elif recently_alerted(state, key, now):
                     note = "already alerted < 4h ago"
+                elif se.news_pause_status(sym, calendar, now)["paused"]:
+                    ev = se.news_pause_status(sym, calendar, now)["active"][0]
+                    note = f"held: big news ({ev['currency']} {ev['title']})"
                 else:
                     pending.append(sig)
                     note = "ALERT"
@@ -241,17 +307,24 @@ def main() -> int:
         if session["rollover_warning"]:
             risk_flag += " · ROLLOVER: spreads wide"
         for sig in pending:
-            text = format_alert(sig, session, risk_flag, ai_brief)
+            nxt = se.news_pause_status(sig.symbol, calendar, now)["next"]
+            text = format_alert(sig, session, risk_flag, ai_brief,
+                                se.describe_event(nxt, now) if nxt else None)
             if dry_run:
                 print("----- DRY RUN ALERT -----\n" + text + "\n-------------------------")
                 continue
             if send_telegram(token, chat_id, text):
                 state[f"{sig.symbol}|{sig.timeframe}|{sig.direction}"] = now.isoformat()
+                tk.register_alert(book, sig, now, risk_flag)
                 sent += 1
                 print(f"[telegram] sent {sig.symbol} {sig.timeframe} {sig.direction}")
 
+    closed_now = follow_open_trades(book, now, token, chat_id, dry_run)
+
     if not dry_run:
         save_state(state_path, state, now)
+        tk.save_tracker(tracker_path, book)
+    summary += ["", tk.stats_line(book), f"Trades closed this run: {closed_now}"]
     summary += ["", f"Alerts triggered: {len(pending)} · sent: {sent} · "
                     f"symbols with data failures: {fetch_failures}"]
     write_summary(summary)

@@ -3,9 +3,10 @@
 # Secrets (repo -> Settings -> Secrets and variables -> Actions -> New repository secret):
 #   TELEGRAM_BOT_TOKEN  (required)   TELEGRAM_CHAT_ID (required)   GEMINI_API_KEY (optional)
 #
-# Dedupe memory: runners are wiped after each job, so state/alert_state.json is
-# restored from / saved to the GitHub Actions cache on every run. No commits are
-# made, so Streamlit Cloud is NOT redeployed by the bot.
+# Bot memory: runners are wiped after each job, so the bot keeps its files
+# (state/alert_state.json = 4h dedupe, state/tracker.json = alert results) on a
+# separate `bot-data` branch. Only `main` is deployed by Streamlit Cloud, so these
+# updates never restart your dashboard. The dashboard reads tracker.json from it.
 
 name: MT5 Market Monitor
 
@@ -20,7 +21,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write   # only used to update the bot's own `bot-data` branch
 
 concurrency:
   group: mt5-market-monitor
@@ -47,13 +48,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r /tmp/req-monitor.txt
 
-      - name: Restore alert dedupe state
-        uses: actions/cache/restore@v4
-        with:
-          path: state
-          key: mt5-monitor-state-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            mt5-monitor-state-
+      - name: Load bot memory (bot-data branch)
+        run: |
+          mkdir -p state
+          if git ls-remote --exit-code --heads origin bot-data > /dev/null 2>&1; then
+            git fetch --depth=1 origin bot-data
+            git archive FETCH_HEAD | tar -x -C state
+          fi
+          (cd state && sha256sum * 2>/dev/null) > /tmp/state-before.txt || true
 
       - name: Scan markets and send Telegram alerts
         env:
@@ -64,9 +66,21 @@ jobs:
           ALERT_STATE_FILE: state/alert_state.json
         run: python monitor.py ${{ inputs.test_telegram && '--test-telegram' || '' }}
 
-      - name: Save alert dedupe state
+      - name: Save bot memory (bot-data branch)
         if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: state
-          key: mt5-monitor-state-${{ github.run_id }}-${{ github.run_attempt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          (cd state && sha256sum * 2>/dev/null) > /tmp/state-after.txt || true
+          if [ ! -s /tmp/state-after.txt ] || cmp -s /tmp/state-before.txt /tmp/state-after.txt; then
+            echo "Bot memory unchanged."; exit 0
+          fi
+          cd state
+          git init -q -b bot-data
+          git config user.name "hermys-bot"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Bot memory update $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" bot-data
+          echo "Bot memory saved to the bot-data branch."
