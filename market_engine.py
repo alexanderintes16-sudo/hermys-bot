@@ -290,9 +290,53 @@ class Signal:
     candle_time_utc: Optional[str] = None
     stale: bool = False
     reasons: List[str] = field(default_factory=list)
+    grade: Optional[str] = None                     # "A", "B" or "C" for BUY/SELL signals
+    score: int = 0                                  # how many quality checks passed (0-5)
+    checks: Dict[str, bool] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+# --------------------------------------------------------------------------- #
+# Signal quality grade (A / B / C)
+# --------------------------------------------------------------------------- #
+LONDON_TZ = ZoneInfo("Europe/London")
+RSI_DEEP_BUY = 30.0
+RSI_DEEP_SELL = 70.0
+CHECK_LABELS = {
+    "trend_agrees": "Bigger trends (4h & 1d) point the same way",
+    "rsi_extreme": "RSI is extreme (under 30 / over 70)",
+    "rejection": "Candle closed back inside the band (rejection)",
+    "rsi_turning": "RSI has started turning back",
+    "active_hours": "London or New York session is open",
+}
+
+
+def is_london_or_ny(t_utc: datetime) -> bool:
+    """London 08:00-17:00 or New York 08:00-17:00 local time, weekdays."""
+    for tz in (LONDON_TZ, NY_TZ):
+        local = t_utc.astimezone(tz)
+        if local.weekday() < 5 and 8 <= local.hour < 17:
+            return True
+    return False
+
+
+def grade_from_score(score: int) -> str:
+    return "A" if score >= 4 else ("B" if score == 3 else "C")
+
+
+def quality_checks(direction: str, last: pd.Series, prev: pd.Series,
+                   htf_trends: Dict[str, str], when_utc: datetime) -> Dict[str, bool]:
+    buy = direction == "BUY"
+    want = "BULLISH" if buy else "BEARISH"
+    return {
+        "trend_agrees": bool(htf_trends) and all(v == want for v in htf_trends.values()),
+        "rsi_extreme": bool(last["RSI"] < RSI_DEEP_BUY) if buy else bool(last["RSI"] > RSI_DEEP_SELL),
+        "rejection": bool(last["Close"] > last["BB_LOWER"]) if buy else bool(last["Close"] < last["BB_UPPER"]),
+        "rsi_turning": bool(last["RSI"] > prev["RSI"]) if buy else bool(last["RSI"] < prev["RSI"]),
+        "active_hours": is_london_or_ny(when_utc),
+    }
 
 
 def higher_timeframes_for(timeframe: str) -> List[str]:
@@ -375,6 +419,11 @@ def detect_signal(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
     sig.entry, sig.stop_loss, sig.take_profit = entry, sl, tp
     sig.sl_distance, sig.tp_distance = sl_d, tp_d
     sig.rr = round(tp_d / sl_d, 2) if sl_d else None
+    prev = df.iloc[-2] if len(df) > 1 else last
+    sig.checks = quality_checks(sig.direction, last, prev, htf_trends,
+                                now_utc or datetime.now(timezone.utc))
+    sig.score = sum(sig.checks.values())
+    sig.grade = grade_from_score(sig.score)
     if sig.stale:
         sig.reasons.append("Latest candle is old (market closed or feed delayed): do not act on it.")
     return sig

@@ -442,10 +442,12 @@ def render_terminal():
                     f'market closed / last candle is old: informational only</div>',
                     unsafe_allow_html=True)
     elif sig.direction == "BUY":
-        st.markdown(f'<div class="sigbox sig-buy">🟢 {sig.label} · {symbol} {timeframe}</div>',
+        st.markdown(f'<div class="sigbox sig-buy">🟢 {sig.label} · {symbol} {timeframe} · '
+                    f'Grade {sig.grade} ({sig.score}/5)</div>',
                     unsafe_allow_html=True)
     elif sig.direction == "SELL":
-        st.markdown(f'<div class="sigbox sig-sell">🔴 {sig.label} · {symbol} {timeframe}</div>',
+        st.markdown(f'<div class="sigbox sig-sell">🔴 {sig.label} · {symbol} {timeframe} · '
+                    f'Grade {sig.grade} ({sig.score}/5)</div>',
                     unsafe_allow_html=True)
     else:
         st.markdown(f'<div class="sigbox sig-none">⚪ {sig.label} · {symbol} {timeframe} · '
@@ -461,8 +463,15 @@ def render_terminal():
                      "down or flat. If you take it, copy the ticket below into MT5 as a **Sell** on your demo account.")
         else:
             plain = ("**In plain words:** nothing to do right now. The app keeps checking, and the bot will "
-                     "message you on Telegram when a 1h or 4h zone appears.")
+                     "message you on Telegram when a zone appears (1h by default).")
         st.markdown(plain)
+        if sig.direction and sig.checks:
+            with st.expander(f"Quality checks: {sig.score}/5 (grade {sig.grade})", expanded=False):
+                st.markdown("\n".join(f"{'✅' if sig.checks.get(k) else '▫️'} {lbl}"
+                                       for k, lbl in me.CHECK_LABELS.items()))
+                st.caption("More checks is NOT a guarantee. In the 2-year backtest, grade A signals did "
+                           "not win more often than the rest. The grade is shown so you can learn what "
+                           "each signal looks like, not as a promise.")
 
     col_chart, col_ticket = st.columns([2.3, 1])
     with col_chart:
@@ -772,13 +781,22 @@ with tab_journal:
         q4.metric("Total result", f"{s_['total_r']:+.2f} R", f"${s_['total_r'] * risk_usd_b:+,.2f} at your risk",
                   delta_color="normal" if s_["total_r"] >= 0 else "inverse")
 
+        if s_["taken"]:
+            st.caption(f"**Trades you tapped ✅ I took it on:** {s_['taken']} finished · "
+                       f"{s_['taken_wins']}W / {s_['taken_losses']}L · "
+                       f"win rate {s_['taken_win_rate'] if s_['taken_win_rate'] is not None else '—'}% · "
+                       f"{s_['taken_total_r']:+.2f} R")
+        if s_["breakevens"]:
+            st.caption(f"🔒 {s_['breakevens']} alert(s) ended at breakeven (about $0) after the stop was moved.")
+
         def _rows(items, closed=False):
             out = []
             for t in items:
                 row = {"Opened (Manila)": datetime.fromisoformat(t["opened_utc"]).astimezone(se.MANILA_TZ)
                        .strftime("%Y-%m-%d %H:%M"), "Symbol": t["symbol"], "TF": t["timeframe"],
                        "Direction": t["direction"], "Entry": t["entry"], "Stop Loss": t["stop_loss"],
-                       "Take Profit": t["take_profit"]}
+                       "Take Profit": t["take_profit"], "Grade": t.get("grade", "—"),
+                       "You": {"TOOK": "✅ took", "SKIPPED": "⏭ skipped"}.get(t.get("user_action"), "—")}
                 if closed:
                     row.update({"Result": t["outcome"], "R": t["r"],
                                 "Closed (Manila)": datetime.fromisoformat(t["closed_utc"])
@@ -902,6 +920,13 @@ with tab_bt:
     bt_spread = c_sp.number_input(f"Spread cost (pips, 1 pip = {me.SYMBOLS[bt_sym]['pip_size']})",
                                   min_value=0.0, step=0.1, value=bt.DEFAULT_SPREAD_PIPS[bt_sym],
                                   key=f"bt_spread_{bt_sym}")
+    f1, f2, f3, f4 = st.columns(4)
+    bt_be = f1.checkbox("Move SL to breakeven at +1R", value=True, key="bt_be",
+                        help="Same as the bot's 🔒 breakeven alert. Helped the most on 1h in testing.")
+    bt_strict = f2.checkbox("Strict bigger trend", value=False, key="bt_strict",
+                            help="Only trade when 4h and 1d both point the same way (not just 'flat').")
+    bt_sess = f3.checkbox("London/NY hours only", value=False, key="bt_sess")
+    bt_grade = f4.selectbox("Minimum grade", ["C (all)", "B", "A"], key="bt_grade")
     history_txt = {"15m": "last 60 days", "1h": "last 2 years", "4h": "last 2 years", "1d": "last 10 years"}
     c_run.write(""); c_all.write("")
     run_one = c_run.button(f"▶ Run {bt_sym} {bt_tf}", width="stretch", type="primary")
@@ -919,7 +944,10 @@ with tab_bt:
                     continue
                 spread = bt_spread if s == bt_sym else bt.DEFAULT_SPREAD_PIPS[s]
                 results.append(bt.run_backtest(s, bt_tf, frames_h, rr=bt_rr,
-                                               max_hold_bars=int(bt_hold), spread_pips=spread))
+                                               max_hold_bars=int(bt_hold), spread_pips=spread,
+                                               min_grade=None if bt_grade.startswith("C") else bt_grade,
+                                               strict_htf=bt_strict, sessions_only=bt_sess,
+                                               breakeven_r=1.0 if bt_be else None))
         st.session_state.bt_results = {"results": results, "problems": problems,
                                        "rr": bt_rr, "tf": bt_tf, "all": run_all}
 
@@ -955,7 +983,8 @@ with tab_bt:
                     f"{detail.last_bar.tz_convert(se.MANILA_TZ):%d %b %Y}") if detail.first_bar is not None else ""
             st.markdown(f"**{detail.symbol} · {detail.timeframe} · 1:{saved['rr']:g} · {span}**")
             m1, m2, m3, m4, m5 = st.columns(5)
-            m1.metric("Trades", s_["trades"], f"{s_['wins']}W / {s_['losses']}L / {s_['timeouts']} timeout",
+            m1.metric("Trades", s_["trades"], f"{s_['wins']}W / {s_['losses']}L / {s_.get('breakevens', 0)} BE"
+                      f" / {s_['timeouts']} timeout",
                       delta_color="off")
             m2.metric("Win rate", _fmt_stat(s_["win_rate"], "%", 1),
                       f"need > {s_['breakeven_win_rate']:.1f}% to profit", delta_color="off")

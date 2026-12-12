@@ -50,6 +50,34 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 * **Gold** uses `GC=F` (COMEX futures), which normally trades a few dollars above MT5 spot XAUUSD. Use the SL/TP **distances** (shown in price and pips) from your real MT5 price.
 * **Lot size** = (balance × risk%) ÷ (SL distance × contract size), rounded **down** to 0.01. If even 0.01 lot risks more than your limit, the app says so. Check your broker's contract size in MT5 → Market Watch → right-click the symbol → Specification (you can override it in the calculator).
 
+### Grades, buttons and breakeven
+
+* **Grade A / B / C:** each signal is scored on 5 checks: bigger trends agree (not just flat), RSI
+  under 30 / over 70, rejection candle (closed back inside the band), RSI turning back, London/NY
+  session open. 4–5 = A, 3 = B, else C. Shown in the alert and on the Terminal tab.
+* **Telegram buttons:** 📋 *Copy order* (copies the MT5 order), ✅ *I took it* and ⏭ *Skip*. Taps
+  are collected on the next 15-minute run and saved in `tracker.json`, so the Journal shows how the
+  trades **you** took did. Only taps from your own `TELEGRAM_CHAT_ID` count.
+* **🔒 Breakeven alert:** when a tracked alert reaches +1R, the bot tells you to move the Stop Loss to
+  entry. If price then comes back, the tracker records `BREAKEVEN` (0R).
+
+**Real-data backtest (Yahoo, 2 years of 1h, spread included), Gold + EUR/USD + GBP/USD:**
+
+| Settings | Trades | Win rate | Total |
+|---|---|---|---|
+| Old rules | 960 | 37.1% | +55R |
+| Old rules + breakeven at +1R | 1053 | 41.2% (269 BE) | **+123R** |
+| Strict bigger trend | 209 | 41.0% | +38R |
+| London/NY hours only | 833 | 36.3% | +30R |
+| Grade B or better | 432 | 36.2% | +16R |
+| Grade A only | 111 | 34.5% | −2R |
+
+4h was roughly flat (old rules +1R on these three) and 15m lost money (60 days only), so the bot now
+alerts on **1h only**, best 3 symbols, with breakeven alerts on. The grade, strict and session
+filters are left **off by default** because they cut trades without adding profit. No setting wins
+most of the time: 1:2 works by losing about 6 in 10 and still coming out ahead. Past results don't
+predict future ones.
+
 ### Auto-tracking, news pause and the bot's memory
 
 * **Auto-tracking:** every alert the bot sends is followed as a paper trade on 15-minute candles.
@@ -155,6 +183,17 @@ worked out. By default it assumes a $1,000 balance at 1% risk. To change that:
    * `ACCOUNT_BALANCE_USD` → your MT5 demo balance in USD, e.g. `5000`
    * `RISK_PERCENT` → how much to risk per trade, e.g. `1`
    * `MT5_SYMBOL_SUFFIX` → only if your MT5 symbols have an ending, e.g. `+` when Market Watch shows `XAUUSD+`
+
+Alert filters (all optional, same Variables tab):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ALERT_SYMBOLS` | `XAUUSD,EURUSD,GBPUSD` | Which markets send alerts (add `USDJPY,BTCUSD` for all 5) |
+| `ALERT_TIMEFRAMES` | `1h` | `1h`, `4h` or `1h,4h` |
+| `MIN_GRADE` | `C` | `A` or `B` sends only signals with that grade or better |
+| `STRICT_TREND` | `false` | `true`: 4h and 1d must both point the trade's way |
+| `SESSIONS_ONLY` | `false` | `true`: only alert during London/New York hours |
+| `BREAKEVEN_ALERT` | `true` | `false` turns off the 🔒 move-to-breakeven message |
 
 These are **Variables**, not Secrets, because they're not private.
 

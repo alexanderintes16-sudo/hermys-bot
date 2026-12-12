@@ -99,7 +99,12 @@ class BacktestResult:
 
 def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
                  rr: float = me.MIN_RR, max_hold_bars: Optional[int] = None,
-                 spread_pips: float = 0.0) -> BacktestResult:
+                 spread_pips: float = 0.0, min_grade: Optional[str] = None,
+                 strict_htf: bool = False, sessions_only: bool = False,
+                 breakeven_r: Optional[float] = None) -> BacktestResult:
+    """Replay the signal rules. Optional filters mirror the live bot settings:
+    min_grade ("A"/"B"), strict_htf (bigger trends must agree, not just be neutral),
+    sessions_only (London/New York hours), breakeven_r (move SL to entry at +N R)."""
     rr = max(rr, me.MIN_RR)
     max_hold = max_hold_bars or DEFAULT_MAX_HOLD[timeframe]
     spec = me.SYMBOLS[symbol]
@@ -121,6 +126,28 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
     valid = df[["RSI", "ATR", "BB_LOWER", "BB_UPPER", "EMA200"]].notna().all(axis=1)
     buy_sig = valid & buy_ok & (df["Low"] <= df["BB_LOWER"] + tol) & (df["RSI"] < me.RSI_BUY_MAX)
     sell_sig = valid & sell_ok & (df["High"] >= df["BB_UPPER"] - tol) & (df["RSI"] > me.RSI_SELL_MIN)
+
+    # ---- quality checks (same as live market_engine.quality_checks) ----
+    rsi, prev_rsi = df["RSI"], df["RSI"].shift(1)
+    close_times = df.index + pd.Timedelta(minutes=me.TF_MINUTES[timeframe])
+    active = pd.Series([me.is_london_or_ny(t.to_pydatetime()) for t in close_times], index=df.index)
+    buy_score = ((htf_df == "BULLISH").all(axis=1).astype(int) + (rsi < me.RSI_DEEP_BUY).astype(int)
+                 + (df["Close"] > df["BB_LOWER"]).astype(int) + (rsi > prev_rsi).astype(int)
+                 + active.astype(int))
+    sell_score = ((htf_df == "BEARISH").all(axis=1).astype(int) + (rsi > me.RSI_DEEP_SELL).astype(int)
+                  + (df["Close"] < df["BB_UPPER"]).astype(int) + (rsi < prev_rsi).astype(int)
+                  + active.astype(int))
+    if strict_htf:
+        buy_sig &= (htf_df == "BULLISH").all(axis=1)
+        sell_sig &= (htf_df == "BEARISH").all(axis=1)
+    if sessions_only:
+        buy_sig &= active
+        sell_sig &= active
+    if min_grade in ("A", "B"):
+        need = 4 if min_grade == "A" else 3
+        buy_sig &= buy_score >= need
+        sell_sig &= sell_score >= need
+    b_score, s_score = buy_score.to_numpy(), sell_score.to_numpy()
 
     o_hi, o_lo, o_cl, atr = (df["High"].to_numpy(), df["Low"].to_numpy(),
                              df["Close"].to_numpy(), df["ATR"].to_numpy())
@@ -144,17 +171,26 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
         tp = entry + tp_d if direction == "BUY" else entry - tp_d
         outcome, exit_price, j = "OPEN", None, i
         last = min(n - 1, i + max_hold)
+        be_active = False
+        stop = sl
+        be_trigger = None
+        if breakeven_r:
+            be_trigger = entry + breakeven_r * sl_d if direction == "BUY" else entry - breakeven_r * sl_d
         for j in range(i + 1, last + 1):
             if direction == "BUY":
-                hit_sl, hit_tp = o_lo[j] <= sl, o_hi[j] >= tp
+                hit_sl, hit_tp = o_lo[j] <= stop, o_hi[j] >= tp
             else:
-                hit_sl, hit_tp = o_hi[j] >= sl, o_lo[j] <= tp
+                hit_sl, hit_tp = o_hi[j] >= stop, o_lo[j] <= tp
             if hit_sl:                     # SL first if both touched (conservative)
-                outcome, exit_price = "LOSS", sl
+                outcome, exit_price = ("BREAKEVEN", entry) if be_active else ("LOSS", sl)
                 break
             if hit_tp:
                 outcome, exit_price = "WIN", tp
                 break
+            if be_trigger is not None and not be_active:
+                reached = o_hi[j] >= be_trigger if direction == "BUY" else o_lo[j] <= be_trigger
+                if reached:                # takes effect from the NEXT candle
+                    be_active, stop = True, entry
         else:
             if last == n - 1 and last - i < max_hold:
                 outcome, exit_price = "STILL OPEN", o_cl[last]
@@ -168,6 +204,7 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
             "Entry": round(entry, spec["digits"]), "Stop Loss": round(sl, spec["digits"]),
             "Take Profit": round(tp, spec["digits"]), "Exit": round(exit_price, spec["digits"]),
             "Outcome": outcome, "Bars held": j - i, "R": round(r, 3),
+            "Grade": me.grade_from_score(int(b_score[i] if direction == "BUY" else s_score[i])),
         })
         i = j + 1 if outcome != "STILL OPEN" else n
 
@@ -181,11 +218,12 @@ def summarize(trades: pd.DataFrame, rr: float) -> dict:
     if trades is None or trades.empty:
         return {"trades": 0, "wins": 0, "losses": 0, "timeouts": 0, "win_rate": None,
                 "total_r": 0.0, "avg_r": None, "profit_factor": None, "max_dd_r": 0.0,
-                "breakeven_win_rate": breakeven_wr, "longest_losing_streak": 0}
+                "breakeven_win_rate": breakeven_wr, "longest_losing_streak": 0, "breakevens": 0}
     closed = trades[trades["Outcome"] != "STILL OPEN"]
     wins = int((closed["Outcome"] == "WIN").sum())
     losses = int((closed["Outcome"] == "LOSS").sum())
     timeouts = int((closed["Outcome"] == "TIMEOUT").sum())
+    breakevens = int((closed["Outcome"] == "BREAKEVEN").sum())
     r = closed["R"]
     gross_win = float(r[r > 0].sum())
     gross_loss = float(-r[r < 0].sum())
@@ -202,5 +240,5 @@ def summarize(trades: pd.DataFrame, rr: float) -> dict:
         "total_r": float(r.sum()), "avg_r": float(r.mean()) if len(r) else None,
         "profit_factor": (gross_win / gross_loss) if gross_loss > 0 else None,
         "max_dd_r": dd, "breakeven_win_rate": breakeven_wr,
-        "longest_losing_streak": best,
+        "longest_losing_streak": best, "breakevens": breakevens,
     }

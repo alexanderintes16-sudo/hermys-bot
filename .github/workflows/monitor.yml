@@ -66,6 +66,13 @@ jobs:
           ACCOUNT_BALANCE_USD: ${{ vars.ACCOUNT_BALANCE_USD }}
           RISK_PERCENT: ${{ vars.RISK_PERCENT }}
           MT5_SYMBOL_SUFFIX: ${{ vars.MT5_SYMBOL_SUFFIX }}
+          # Optional alert filters (repo Settings -> Secrets and variables -> Actions -> Variables)
+          ALERT_SYMBOLS: ${{ vars.ALERT_SYMBOLS }}
+          ALERT_TIMEFRAMES: ${{ vars.ALERT_TIMEFRAMES }}
+          MIN_GRADE: ${{ vars.MIN_GRADE }}
+          STRICT_TREND: ${{ vars.STRICT_TREND }}
+          SESSIONS_ONLY: ${{ vars.SESSIONS_ONLY }}
+          BREAKEVEN_ALERT: ${{ vars.BREAKEVEN_ALERT }}
           ALERT_STATE_FILE: state/alert_state.json
         run: python monitor.py ${{ inputs.test_telegram && '--test-telegram' || '' }}
 

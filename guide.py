@@ -38,8 +38,12 @@ def render_guide() -> None:
         "**Stop Loss** and **Take Profit** → Buy or Sell.\n"
         "7. **Gold tip:** the app's gold price is a few dollars different from Vantage's. Keep the same "
         "*distance*: if the ticket says SL is $8.50 below entry, put your SL $8.50 below **your** fill price.\n"
-        "8. **Log it** in the Journal, and update it to WIN or LOSS when MT5 closes the trade. (The bot also tracks every alert by itself and messages you ✅ WIN or ❌ LOSS.)\n"
-        "9. **Don't touch it** in between. Let the Stop Loss or Take Profit do the work."
+        "8. **Tap a button under the alert.** 📋 *Copy order* copies the order to paste in MT5. "
+        "✅ *I took it* or ⏭ *Skip* tells the bot what you did, so the Journal can show how *your* trades did.\n"
+        "9. **Watch for 🔒 Move SL to breakeven.** When price is 1R in profit the bot messages you. In MT5: "
+        "Trade tab → tap the trade → Modify → Stop Loss = your entry price. This was the biggest help in testing.\n"
+        "10. **Log it** in the Journal, and update it to WIN or LOSS when MT5 closes the trade. (The bot also tracks every alert by itself and messages you ✅ WIN or ❌ LOSS.)\n"
+        "11. **Apart from breakeven, don't touch it.** Let the Stop Loss or Take Profit do the work."
     )
 
     st.markdown("#### 🚦 Reading a signal")
@@ -49,6 +53,32 @@ def render_guide() -> None:
     c3.warning("**⚪ NO SIGNAL / ⏸ CLOSED**\n\nNothing to do. Waiting is a normal, good result. Most of the time there is no signal.")
     st.caption("“High-probability” is just the name of the rule. No signal is guaranteed: many will lose. "
                "The strategy only works if wins (worth 2×) outnumber about 1 in 3 trades.")
+
+    st.markdown("#### 🅰️ Grades and what the backtest really showed")
+    st.markdown(
+        "Every alert gets a **grade** from 5 quick checks (bigger trends agree, RSI extreme, rejection candle, "
+        "RSI turning, London/NY open). 4–5 checks = **A**, 3 = **B**, less = **C**.\n\n"
+        "**Honest result from 2 years of real prices (1h, Gold + EUR/USD + GBP/USD):**\n"
+        "- Old rules: about **37 wins in 100**, +55R in total.\n"
+        "- Old rules + **move SL to breakeven at +1R**: about **41 in 100**, +123R. *The best change.*\n"
+        "- Strict bigger trend: **41 in 100** but far fewer trades, +38R.\n"
+        "- Grade A only: **35 in 100**, about −2R. More checks did **not** mean more wins.\n"
+        "- 4h and 15m signals were roughly break-even or losing, so the bot now alerts on **1h only**.\n\n"
+        "No setting gets close to winning most of the time. With 1:2 the plan is to lose about 6 in 10 and "
+        "still come out ahead, because each win pays double. Past results don't promise future ones."
+    )
+
+    st.markdown("#### ⚙️ Bot settings (optional)")
+    st.markdown(
+        "In GitHub: your repo → **Settings → Secrets and variables → Actions → Variables** tab → *New repository variable*.\n\n"
+        "| Name | Default | Example |\n|---|---|---|\n"
+        "| `ALERT_SYMBOLS` | XAUUSD,EURUSD,GBPUSD | add `,USDJPY,BTCUSD` for all 5 |\n"
+        "| `ALERT_TIMEFRAMES` | 1h | `1h,4h` |\n"
+        "| `MIN_GRADE` | C (send all) | `A` = only the top grade |\n"
+        "| `STRICT_TREND` | false | `true` = fewer, slightly cleaner alerts |\n"
+        "| `SESSIONS_ONLY` | false | `true` = only London/New York hours |\n"
+        "| `BREAKEVEN_ALERT` | true | `false` turns the 🔒 message off |"
+    )
 
     st.markdown("#### 📖 Words you'll see (glossary)")
     terms = {
@@ -74,6 +104,8 @@ def render_guide() -> None:
         "Profit factor": "Money won ÷ money lost in the backtest. Above 1 = profitable; above 1.5 = good.",
         "Auto-tracker": "After each alert, the bot watches prices and tells you on Telegram whether Take Profit (✅ WIN) or Stop Loss (❌ LOSS) came first, with a running score.",
         "News pause": "High-impact news (like US jobs data, inflation, interest-rate decisions) makes prices jump unpredictably. The bot stays quiet for 30 minutes before and after.",
+        "Grade (A / B / C)": "How many of 5 quality checks a signal passed. Shown to help you learn; in testing it did not predict wins.",
+        "Breakeven": "Moving your Stop Loss to your entry price once the trade is in profit. If price comes back, you lose about $0 instead of 1R.",
         "Drawdown": "The biggest drop from a high point in the backtest. It tells you how bad a losing streak can feel.",
     }
     for term, meaning in terms.items():
