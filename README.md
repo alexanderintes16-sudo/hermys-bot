@@ -17,6 +17,7 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 | `app.py` | Dark-mode Streamlit terminal: status bar, Plotly chart with Entry/SL/TP zones, MT5 order ticket, confluence table, lot-size calculator with live USD/PHP, news/AI tab, CSV trade journal |
 | `market_engine.py` | yfinance data (15m, 1h, 4h, 1d), EMA 50/200, RSI 14, Bollinger 20/2, ATR 14, trend confluence, BUY/SELL zone rules, SL/TP and lot-size math |
 | `sentiment_engine.py` | Manila session clock and rollover warning, RSS headlines, Crypto Fear & Greed, optional Gemini AI brief and risk flag |
+| `backtest_engine.py` | Replays the BUY/SELL rules over past candles (60 days on 15m, 2 years on 1h/4h, 10 years on 1d) and reports win rate, total R, profit factor and drawdown |
 | `monitor.py` | Standalone Telegram alert worker for GitHub Actions |
 | `requirements.txt` | Pinned dependencies |
 | `.github/workflows/monitor.yml` | Runs `monitor.py` every 15 minutes, 24/7, for free |
@@ -154,7 +155,12 @@ Notes:
    (New Order → Market Execution, set SL/TP). If your MT5 price differs, keep the same distances.
 4. **Lot Size Calculator tab:** enter balance (USD, shown in PHP too), risk %, and SL in pips or
    price. The order ticket uses the same balance and risk %.
-5. **Journal tab:** log signals, then set Status (WIN/LOSS/BREAKEVEN), Exit Price and P/L. Win
+5. **Backtest tab:** pick a symbol and timeframe and tap **Run**, or run all 5 symbols at once. You see
+   trades, win rate against the breakeven win rate (33.3% at 1:2), total result in R and in USD/PHP
+   at your risk per trade, profit factor, max drawdown and an equity curve. SL counts first if one
+   candle hits both levels, spread is charged, and only one trade is open at a time. Past results
+   don't predict future ones.
+6. **Journal tab:** log signals, then set Status (WIN/LOSS/BREAKEVEN), Exit Price and P/L. Win
    rate = wins ÷ (wins + losses).
 
 ## Running locally (optional)

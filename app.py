@@ -25,6 +25,7 @@ import plotly.graph_objects as go
 import requests
 import streamlit as st
 
+import backtest_engine as bt
 import market_engine as me
 import sentiment_engine as se
 
@@ -512,8 +513,9 @@ terminal_fragment = st.fragment(run_every=(f"{every}s" if auto else None))(rende
 # --------------------------------------------------------------------------- #
 # Tabs
 # --------------------------------------------------------------------------- #
-tab_term, tab_calc, tab_news, tab_journal = st.tabs(
-    ["📡 Terminal", "🧮 Lot Size Calculator", "📰 News · Sessions · AI", "📓 Signal & Trade Journal"])
+tab_term, tab_calc, tab_news, tab_bt, tab_journal = st.tabs(
+    ["📡 Terminal", "🧮 Lot Size Calculator", "📰 News · Sessions · AI", "🧪 Backtest",
+     "📓 Signal & Trade Journal"])
 
 with tab_term:
     terminal_fragment()
@@ -735,6 +737,130 @@ with tab_journal:
     st.download_button("⬇️ Download journal CSV", buf.getvalue(),
                        file_name=f"mt5_journal_{datetime.now(se.MANILA_TZ):%Y%m%d_%H%M}.csv",
                        mime="text/csv", width="stretch")
+
+# ---------------------------- Backtest ------------------------------------- #
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_history(symbol: str, timeframe: str):
+    tfs = sorted({timeframe, *me.higher_timeframes_for(timeframe)}, key=me.TF_RANK.get)
+    return bt.load_history_frames(symbol, tfs)
+
+
+def _fmt_stat(v, suffix="", digits=2):
+    return "—" if v is None else f"{v:,.{digits}f}{suffix}"
+
+
+with tab_bt:
+    st.markdown("#### 🧪 Signal Backtester")
+    st.caption("Replays the exact BUY/SELL zone rules on past Yahoo candles: entry at the signal "
+               "candle's close, SL 1.5×ATR, TP at your R:R. No look-ahead; if a candle touches both "
+               "SL and TP it counts as a loss. One trade at a time. **Past results do not predict "
+               "future results**, and Yahoo prices differ from your MT5 feed.")
+    b1, b2, b3, b4 = st.columns(4)
+    bt_sym = b1.selectbox("Instrument", list(me.SYMBOLS), index=list(me.SYMBOLS).index(symbol), key="bt_sym")
+    bt_tf = b2.selectbox("Timeframe", me.TIMEFRAMES, index=1, key="bt_tf")
+    bt_rr = b3.number_input("Reward : Risk", min_value=2.0, max_value=10.0, step=0.5,
+                            value=float(st.session_state.rr), key="bt_rr")
+    bt_hold = b4.number_input("Max candles in a trade", min_value=5, max_value=500, step=1,
+                              value=bt.DEFAULT_MAX_HOLD[bt_tf], key=f"bt_hold_{bt_tf}",
+                              help="Trades still open after this many candles are closed at market.")
+    c_sp, c_run, c_all = st.columns([1.2, 1, 1])
+    bt_spread = c_sp.number_input(f"Spread cost (pips, 1 pip = {me.SYMBOLS[bt_sym]['pip_size']})",
+                                  min_value=0.0, step=0.1, value=bt.DEFAULT_SPREAD_PIPS[bt_sym],
+                                  key=f"bt_spread_{bt_sym}")
+    history_txt = {"15m": "last 60 days", "1h": "last 2 years", "4h": "last 2 years", "1d": "last 10 years"}
+    c_run.write(""); c_all.write("")
+    run_one = c_run.button(f"▶ Run {bt_sym} {bt_tf}", width="stretch", type="primary")
+    run_all = c_all.button(f"▶ Run all 5 symbols on {bt_tf}", width="stretch")
+
+    if run_one or run_all:
+        targets = list(me.SYMBOLS) if run_all else [bt_sym]
+        results, problems = [], []
+        with st.spinner(f"Downloading {history_txt[bt_tf]} of history and replaying signals..."):
+            for s in targets:
+                frames_h, errs_h = load_history(s, bt_tf)
+                needed = {bt_tf, *me.higher_timeframes_for(bt_tf)}
+                if not needed.issubset(frames_h):
+                    problems.append(f"{s}: " + "; ".join(f"{k} {v}" for k, v in errs_h.items()))
+                    continue
+                spread = bt_spread if s == bt_sym else bt.DEFAULT_SPREAD_PIPS[s]
+                results.append(bt.run_backtest(s, bt_tf, frames_h, rr=bt_rr,
+                                               max_hold_bars=int(bt_hold), spread_pips=spread))
+        st.session_state.bt_results = {"results": results, "problems": problems,
+                                       "rr": bt_rr, "tf": bt_tf, "all": run_all}
+
+    saved = st.session_state.get("bt_results")
+    if not saved:
+        st.info("Pick an instrument and timeframe, then tap **Run**. Downloading history takes "
+                "10–30 seconds the first time.")
+    else:
+        for p in saved["problems"]:
+            st.warning(f"No backtest for {p}")
+        res_list = saved["results"]
+        risk_usd = st.session_state.balance_usd * st.session_state.risk_pct / 100
+        rate, _ = usd_php_rate()
+        if saved["all"] and res_list:
+            rows = []
+            for r in res_list:
+                s_ = r.stats
+                rows.append({"Symbol": r.symbol, "Trades": s_["trades"], "Win rate %": s_["win_rate"],
+                             "Breakeven win rate %": round(s_["breakeven_win_rate"], 1),
+                             "Total R": round(s_["total_r"], 2), "Avg R / trade": s_["avg_r"],
+                             "Profit factor": s_["profit_factor"], "Max drawdown R": round(s_["max_dd_r"], 2),
+                             f"P/L @ ${risk_usd:,.0f} risk": round(s_["total_r"] * risk_usd, 2)})
+            st.markdown(f"**All symbols · {saved['tf']} · 1:{saved['rr']:g}**")
+            st.dataframe(pd.DataFrame(rows).set_index("Symbol").round(2), width="stretch")
+        detail = None
+        if res_list:
+            pick = [r.symbol for r in res_list]
+            chosen = st.selectbox("Details for", pick, key="bt_detail") if len(pick) > 1 else pick[0]
+            detail = next(r for r in res_list if r.symbol == chosen)
+        if detail is not None:
+            s_ = detail.stats
+            span = (f"{detail.first_bar.tz_convert(se.MANILA_TZ):%d %b %Y} → "
+                    f"{detail.last_bar.tz_convert(se.MANILA_TZ):%d %b %Y}") if detail.first_bar is not None else ""
+            st.markdown(f"**{detail.symbol} · {detail.timeframe} · 1:{saved['rr']:g} · {span}**")
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("Trades", s_["trades"], f"{s_['wins']}W / {s_['losses']}L / {s_['timeouts']} timeout",
+                      delta_color="off")
+            m2.metric("Win rate", _fmt_stat(s_["win_rate"], "%", 1),
+                      f"need > {s_['breakeven_win_rate']:.1f}% to profit", delta_color="off")
+            m3.metric("Total result", f"{s_['total_r']:+.2f} R",
+                      f"${s_['total_r'] * risk_usd:+,.2f} / {php(s_['total_r'] * risk_usd, rate)}",
+                      delta_color="normal" if s_["total_r"] >= 0 else "inverse")
+            m4.metric("Profit factor", _fmt_stat(s_["profit_factor"]), f"avg {_fmt_stat(s_['avg_r'])} R/trade",
+                      delta_color="off")
+            m5.metric("Max drawdown", f"{s_['max_dd_r']:.2f} R",
+                      f"worst streak: {s_['longest_losing_streak']} losses", delta_color="off")
+            st.caption(f"Dollar figures assume you risk ${risk_usd:,.2f} per trade "
+                       f"({st.session_state.risk_pct:g}% of ${st.session_state.balance_usd:,.0f}, "
+                       "set in the Lot Size Calculator tab). Spread is included; swaps and commission are not.")
+            tdf = detail.trades
+            if tdf.empty:
+                st.info("No signals fired in this period. The rules are strict, so this is common "
+                        "on higher timeframes.")
+            else:
+                closed = tdf[tdf["Outcome"] != "STILL OPEN"]
+                if not closed.empty:
+                    eq = closed["R"].cumsum()
+                    fig_eq = go.Figure(go.Scatter(
+                        x=closed["Closed (UTC)"].dt.tz_convert(se.MANILA_TZ), y=eq, mode="lines+markers",
+                        line=dict(color="#2dd4bf", width=2), marker=dict(size=5),
+                        name="Equity (R)"))
+                    fig_eq.add_hline(y=0, line=dict(color="#6b7280", dash="dot"))
+                    fig_eq.update_layout(template="plotly_dark", height=320, paper_bgcolor="#0b0f17",
+                                         plot_bgcolor="#0b0f17", margin=dict(l=10, r=10, t=30, b=10),
+                                         title=dict(text="Equity curve (cumulative R)", font=dict(size=13)),
+                                         yaxis=dict(gridcolor="#1f2937"), xaxis=dict(gridcolor="#1f2937"))
+                    st.plotly_chart(fig_eq, width="stretch", config={"displaylogo": False})
+                show = tdf.copy()
+                for c in ("Opened (UTC)", "Closed (UTC)"):
+                    show[c] = show[c].dt.tz_convert(se.MANILA_TZ).dt.strftime("%Y-%m-%d %H:%M")
+                show = show.rename(columns={"Opened (UTC)": "Opened (Manila)", "Closed (UTC)": "Closed (Manila)"})
+                st.dataframe(show.iloc[::-1], hide_index=True, width="stretch")
+                buf_bt = io.StringIO(); tdf.to_csv(buf_bt, index=False)
+                st.download_button("⬇️ Download backtest trades CSV", buf_bt.getvalue(),
+                                   file_name=f"backtest_{detail.symbol}_{detail.timeframe}.csv",
+                                   mime="text/csv")
 
 st.markdown("---")
 st.caption("Data: Yahoo Finance via yfinance (free, may be delayed), open.er-api.com, "
