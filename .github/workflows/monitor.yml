@@ -1,0 +1,72 @@
+# 24/7 MT5 Market Monitor - Telegram alerts every 15 minutes (free GitHub Actions)
+#
+# Secrets (repo -> Settings -> Secrets and variables -> Actions -> New repository secret):
+#   TELEGRAM_BOT_TOKEN  (required)   TELEGRAM_CHAT_ID (required)   GEMINI_API_KEY (optional)
+#
+# Dedupe memory: runners are wiped after each job, so state/alert_state.json is
+# restored from / saved to the GitHub Actions cache on every run. No commits are
+# made, so Streamlit Cloud is NOT redeployed by the bot.
+
+name: MT5 Market Monitor
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # every 15 min, UTC. GitHub may delay scheduled runs at busy times.
+  workflow_dispatch:          # "Run workflow" button for manual tests
+    inputs:
+      test_telegram:
+        description: "Only send a Telegram test message"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mt5-market-monitor
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install worker dependencies (skip dashboard-only packages)
+        run: |
+          grep -viE '^(streamlit|plotly)([=<> ]|$)' requirements.txt > /tmp/req-monitor.txt
+          python -m pip install --upgrade pip
+          pip install -r /tmp/req-monitor.txt
+
+      - name: Restore alert dedupe state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: mt5-monitor-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mt5-monitor-state-
+
+      - name: Scan markets and send Telegram alerts
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          ALERT_STATE_FILE: state/alert_state.json
+        run: python monitor.py ${{ inputs.test_telegram && '--test-telegram' || '' }}
+
+      - name: Save alert dedupe state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: mt5-monitor-state-${{ github.run_id }}-${{ github.run_attempt }}

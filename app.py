@@ -1,0 +1,741 @@
+"""
+app.py - 24/7 MT5 Market Monitor & Buy/Sell Spot Terminal (Streamlit)
+=======================================================================
+Dark-mode, read-only, non-custodial dashboard for Forex, Gold (XAUUSD) and
+Crypto CFD traders on MetaTrader 5.
+
+* Never asks for broker logins, MT5 passwords or deposit keys.
+* Never places orders. You type the numbers into MT5 yourself.
+* Uses only real public data (Yahoo Finance, open.er-api.com, RSS, alternative.me).
+
+Run locally:   streamlit run app.py
+EDUCATIONAL USE ONLY. NOT FINANCIAL ADVICE.
+"""
+
+from __future__ import annotations
+
+import html
+import io
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+import requests
+import streamlit as st
+
+import market_engine as me
+import sentiment_engine as se
+
+# --------------------------------------------------------------------------- #
+# Page setup & styling
+# --------------------------------------------------------------------------- #
+st.set_page_config(
+    page_title="MT5 Market Monitor & Spot Terminal",
+    page_icon="📡",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+CSS = """
+<style>
+:root { --bg:#0b0f17; --panel:#111827; --line:#1f2937; --txt:#e5e7eb; --mut:#9ca3af;
+        --bull:#00e676; --bear:#ff5252; --warn:#ffb300; --info:#40c4ff; }
+.stApp { background: var(--bg); }
+html, body, [class*="css"] { font-family: 'JetBrains Mono','Fira Code',Consolas,monospace; }
+.disclaimer { background:#2a1606; border:1px solid #b45309; color:#fcd34d; padding:10px 14px;
+              border-radius:8px; font-size:0.85rem; margin-bottom:10px; }
+.statusbar { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:6px 0 14px; }
+@media (max-width: 900px) { .statusbar { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+.card .k { color:var(--mut); font-size:0.72rem; text-transform:uppercase; letter-spacing:.06em; }
+.card .v { color:var(--txt); font-size:1.02rem; font-weight:700; margin-top:2px; }
+.card .s { color:var(--mut); font-size:0.72rem; margin-top:2px; }
+.ok{color:var(--bull)!important} .bad{color:var(--bear)!important}
+.warn{color:var(--warn)!important} .info{color:var(--info)!important}
+.sigbox { border-radius:10px; padding:12px 16px; font-weight:800; font-size:1.1rem; margin-bottom:10px; }
+.sig-buy { background:#052e1a; border:1px solid var(--bull); color:var(--bull); }
+.sig-sell{ background:#3a0b0b; border:1px solid var(--bear); color:var(--bear); }
+.sig-none{ background:var(--panel); border:1px solid var(--line); color:var(--mut); }
+.ticket { background:#0d1520; border:1px dashed #2dd4bf; border-radius:10px; padding:12px 14px; }
+.ticket table { width:100%; border-collapse:collapse; }
+.ticket td { padding:4px 2px; border-bottom:1px solid #16202c; font-size:0.95rem; }
+.ticket td.k { color:var(--mut); width:48%; }
+.ticket td.v { color:#f9fafb; font-weight:700; text-align:right; }
+.news a { color:#93c5fd; text-decoration:none; }
+.news .meta { color:var(--mut); font-size:0.75rem; }
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
+
+TREND_COLORS = {"BULLISH": "#00e676", "BEARISH": "#ff5252", "NEUTRAL": "#9ca3af",
+                "NO DATA": "#6b7280"}
+APP_DIR = Path(__file__).resolve().parent
+JOURNAL_PATH = APP_DIR / "journal.csv"
+JOURNAL_COLUMNS = ["Logged (Manila)", "Symbol", "TF", "Direction", "Entry", "Stop Loss",
+                   "Take Profit", "Lots", "Status", "Exit Price", "P/L USD", "Notes"]
+JOURNAL_STATUSES = ["OPEN", "WIN", "LOSS", "BREAKEVEN", "SKIPPED"]
+
+
+def get_secret(name: str) -> str | None:
+    """Env var first, then Streamlit secrets. Never errors if none exist."""
+    val = os.environ.get(name)
+    if val:
+        return val.strip()
+    try:
+        val = st.secrets.get(name)  # type: ignore[attr-defined]
+        return str(val).strip() if val else None
+    except Exception:  # noqa: BLE001 - no secrets.toml present
+        return None
+
+
+def fmt(v, digits: int) -> str:
+    return "-" if v is None else f"{v:,.{digits}f}"
+
+
+# --------------------------------------------------------------------------- #
+# Cached data loaders
+# --------------------------------------------------------------------------- #
+@st.cache_data(ttl=120, show_spinner=False)
+def load_symbol_frames(symbol: str):
+    """All 4 timeframes for a symbol (3 Yahoo downloads: 15m, 1h, 1d)."""
+    frames, errors = me.load_frames(symbol, me.TIMEFRAMES)
+    return frames, errors, datetime.now(timezone.utc)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_usd_php():
+    """Live USD/PHP from open.er-api.com, falling back to Yahoo PHP=X."""
+    try:
+        r = requests.get("https://open.er-api.com/v6/latest/USD", timeout=10)
+        r.raise_for_status()
+        data = r.json()
+        if data.get("result") == "success" and "PHP" in data.get("rates", {}):
+            return {"rate": float(data["rates"]["PHP"]), "source": "open.er-api.com",
+                    "updated": data.get("time_last_update_utc", "")}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        df = me._normalise(me._download("PHP=X", "5d", "1h", retries=2))
+        return {"rate": float(df["Close"].iloc[-1]), "source": "Yahoo PHP=X",
+                "updated": df.index[-1].strftime("%Y-%m-%d %H:%M UTC")}
+    except Exception as e:  # noqa: BLE001
+        return {"rate": None, "source": "unavailable", "updated": str(e)[:120]}
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_news():
+    return se.fetch_headlines(limit=5)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_fng():
+    return se.fetch_fear_greed()
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_ai_brief(titles: tuple, _headlines: list, _fng: dict, key_present: bool):
+    # cache key = headline titles; underscore args are not hashed
+    return se.ai_market_brief(_headlines, _fng, api_key=get_secret("GEMINI_API_KEY"))
+
+
+# --------------------------------------------------------------------------- #
+# Session state defaults
+# --------------------------------------------------------------------------- #
+DEFAULTS = {"balance_usd": 1000.0, "risk_pct": 1.0, "rr": 2.0,
+            "php_override_on": False, "php_override": 58.0, "journal_ver": 0}
+for k, v in DEFAULTS.items():
+    st.session_state.setdefault(k, v)
+
+
+def _empty_journal() -> pd.DataFrame:
+    return pd.DataFrame(columns=JOURNAL_COLUMNS)
+
+
+def _coerce_journal(df: pd.DataFrame) -> pd.DataFrame:
+    for c in JOURNAL_COLUMNS:
+        if c not in df.columns:
+            df[c] = None
+    df = df[JOURNAL_COLUMNS].copy()
+    for c in ["Entry", "Stop Loss", "Take Profit", "Lots", "Exit Price", "P/L USD"]:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    for c in ["Logged (Manila)", "Symbol", "TF", "Direction", "Status", "Notes"]:
+        df[c] = df[c].astype("object").where(df[c].notna(), None)
+    df["Status"] = df["Status"].fillna("OPEN")
+    return df.reset_index(drop=True)
+
+
+if "journal_base" not in st.session_state:
+    base = _empty_journal()
+    if JOURNAL_PATH.exists():
+        try:
+            base = pd.read_csv(JOURNAL_PATH)
+        except Exception:  # noqa: BLE001
+            base = _empty_journal()
+    st.session_state.journal_base = _coerce_journal(base)
+    st.session_state.journal_current = st.session_state.journal_base.copy()
+
+
+def save_journal(df: pd.DataFrame) -> None:
+    try:
+        df.to_csv(JOURNAL_PATH, index=False)
+    except Exception:  # noqa: BLE001 - read-only FS is fine, user can download
+        pass
+
+
+def add_journal_row(row: dict) -> None:
+    cur = st.session_state.journal_current
+    new = _coerce_journal(pd.concat([cur, pd.DataFrame([row])], ignore_index=True))
+    st.session_state.journal_base = new
+    st.session_state.journal_current = new
+    st.session_state.journal_ver += 1     # resets the editor onto the new base
+    save_journal(new)
+
+
+def usd_php_rate() -> tuple[float | None, str]:
+    if st.session_state.php_override_on and st.session_state.php_override > 0:
+        return float(st.session_state.php_override), "manual override"
+    fx = load_usd_php()
+    return fx["rate"], fx["source"]
+
+
+def php(usd: float | None, rate: float | None) -> str:
+    if usd is None or rate is None:
+        return "₱ -"
+    return f"₱{usd * rate:,.2f}"
+
+
+# --------------------------------------------------------------------------- #
+# Sidebar
+# --------------------------------------------------------------------------- #
+with st.sidebar:
+    st.markdown("### 📡 MT5 Spot Terminal")
+    symbol = st.selectbox("Instrument", list(me.SYMBOLS.keys()), index=0,
+                          format_func=lambda s: f"{s}  ·  {me.SYMBOLS[s]['name']}")
+    timeframe = st.radio("Signal timeframe", me.TIMEFRAMES, index=1, horizontal=True)
+    st.number_input("Reward : Risk (min 2.0)", min_value=2.0, max_value=10.0, step=0.5,
+                    key="rr", help="TP distance = SL distance x this. Never below 1:2.")
+    scan_all = st.toggle("Scan all 5 symbols", value=True,
+                         help="Builds the full confluence matrix. Uses more Yahoo requests.")
+    st.divider()
+    st.markdown("**USD/PHP**")
+    st.toggle("Manual USD/PHP override", key="php_override_on")
+    st.number_input("Override rate (PHP per USD)", min_value=1.0, max_value=500.0,
+                    step=0.05, key="php_override", disabled=not st.session_state.php_override_on)
+    st.divider()
+    auto = st.toggle("Auto-refresh terminal", value=True)
+    every = st.select_slider("Refresh every", options=[60, 120, 300, 600], value=120,
+                             format_func=lambda s: f"{s // 60} min", disabled=not auto)
+    if st.button("🔄 Refresh data now", width="stretch"):
+        st.cache_data.clear()
+        st.rerun()
+    st.divider()
+    has_ai = bool(get_secret("GEMINI_API_KEY"))
+    st.caption(("🧠 Gemini AI brief: **ON**" if has_ai else
+                "🧠 Gemini AI brief: off (add `GEMINI_API_KEY` in Secrets)"))
+    st.caption("🔒 Read-only. No broker login, password or key is ever requested. "
+               "No orders are placed.")
+
+# --------------------------------------------------------------------------- #
+# Header + disclaimer
+# --------------------------------------------------------------------------- #
+st.markdown("## 📡 24/7 MT5 Market Monitor & Buy/Sell Spot Terminal")
+st.markdown(
+    '<div class="disclaimer">⚠️ <b>EDUCATIONAL TOOL – NOT FINANCIAL ADVICE.</b> Signals are '
+    'mechanical indicator rules on free, possibly delayed Yahoo Finance data and can be wrong. '
+    'CFDs and crypto are leveraged, high-risk products; you can lose more than you expect. '
+    'Prices differ from your broker\'s MT5 feed (Gold uses the GC=F futures proxy). This app is '
+    '100% read-only and non-custodial: it never asks for MT5 passwords, broker logins or deposit '
+    'keys, and never places trades. Practise on your <b>demo account</b> first.</div>',
+    unsafe_allow_html=True,
+)
+
+
+# --------------------------------------------------------------------------- #
+# Chart
+# --------------------------------------------------------------------------- #
+def build_chart(df: pd.DataFrame, sig: me.Signal | None, symbol: str, tf: str,
+                bars: int = 160) -> go.Figure:
+    d = df.tail(bars).copy()
+    digits = me.SYMBOLS[symbol]["digits"]
+    # Plot against bar number so weekend gaps disappear; label ticks in Manila time.
+    x = list(range(len(d)))
+    t_manila = d.index.tz_convert(se.MANILA_TZ)
+    labels = [t.strftime("%d %b %H:%M" if tf != "1d" else "%d %b %Y") for t in t_manila]
+
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(
+        x=x, open=d["Open"], high=d["High"], low=d["Low"], close=d["Close"],
+        name="Price", text=labels, hoverinfo="text+y",
+        increasing_line_color="#26a69a", decreasing_line_color="#ef5350",
+        increasing_fillcolor="#26a69a", decreasing_fillcolor="#ef5350",
+    ))
+    fig.add_trace(go.Scatter(x=x, y=d["BB_UPPER"], name="BB Upper", mode="lines",
+                             line=dict(color="rgba(144,202,249,0.6)", width=1)))
+    fig.add_trace(go.Scatter(x=x, y=d["BB_LOWER"], name="BB Lower", mode="lines",
+                             line=dict(color="rgba(144,202,249,0.6)", width=1),
+                             fill="tonexty", fillcolor="rgba(144,202,249,0.06)"))
+    fig.add_trace(go.Scatter(x=x, y=d["BB_MID"], name="BB Mid", mode="lines",
+                             line=dict(color="rgba(144,202,249,0.35)", width=1, dash="dot")))
+    fig.add_trace(go.Scatter(x=x, y=d["EMA50"], name="EMA 50", mode="lines",
+                             line=dict(color="#ffb300", width=1.6)))
+    fig.add_trace(go.Scatter(x=x, y=d["EMA200"], name="EMA 200", mode="lines",
+                             line=dict(color="#ab47bc", width=1.8)))
+
+    x_end = len(d) - 1 + 12   # room on the right for the order zones
+    if sig is not None and sig.direction:
+        x0 = len(d) - 1
+        fig.add_shape(type="rect", x0=x0, x1=x_end, y0=sig.entry, y1=sig.take_profit,
+                      fillcolor="rgba(0,230,118,0.18)", line=dict(width=0), layer="below")
+        fig.add_shape(type="rect", x0=x0, x1=x_end, y0=sig.entry, y1=sig.stop_loss,
+                      fillcolor="rgba(255,82,82,0.20)", line=dict(width=0), layer="below")
+        for y, name, col in [(sig.entry, "ENTRY", "#40c4ff"),
+                             (sig.stop_loss, "SL", "#ff5252"),
+                             (sig.take_profit, "TP", "#00e676")]:
+            fig.add_shape(type="line", x0=x0 - 25, x1=x_end, y0=y, y1=y,
+                          line=dict(color=col, width=1.4, dash="dash"))
+            fig.add_annotation(x=x_end, y=y, text=f"{name} {y:.{digits}f}", showarrow=False,
+                               xanchor="right", yanchor="bottom",
+                               font=dict(color=col, size=11))
+
+    step = max(1, len(d) // 8)
+    fig.update_layout(
+        template="plotly_dark", height=560, margin=dict(l=10, r=10, t=40, b=10),
+        paper_bgcolor="#0b0f17", plot_bgcolor="#0b0f17",
+        title=dict(text=f"{symbol} · {tf} · Manila time (UTC+8)", font=dict(size=14)),
+        xaxis=dict(tickmode="array", tickvals=x[::step], ticktext=labels[::step],
+                   rangeslider=dict(visible=False), range=[-1, x_end + 1],
+                   showgrid=True, gridcolor="#1f2937"),
+        yaxis=dict(side="right", gridcolor="#1f2937", tickformat=f".{digits}f"),
+        legend=dict(orientation="h", y=1.02, x=0, font=dict(size=10)),
+        hovermode="x unified",
+    )
+    return fig
+
+
+def style_trends(df: pd.DataFrame):
+    def color(v):
+        c = TREND_COLORS.get(v)
+        return f"color:{c}; font-weight:700" if c else ""
+    return df.style.map(color)
+
+
+def scanner_status(sig: me.Signal | None, errors: dict, symbol: str) -> tuple[str, str, str]:
+    if errors and not sig:
+        msg = next(iter(errors.values()))
+        if "rate limit" in msg.lower():
+            return "RATE LIMITED", "warn", "Yahoo throttled; auto-retrying"
+        return "DATA ERROR", "bad", msg[:60]
+    if not me.is_symbol_market_open(symbol):
+        return "MARKET CLOSED", "warn", "Weekend: showing last close"
+    if sig and sig.stale:
+        return "STALE DATA", "warn", "Feed delayed / no new candles"
+    return "LIVE · SCANNING", "ok", f"Last candle {sig.candle_time_utc if sig else '-'}"
+
+
+# --------------------------------------------------------------------------- #
+# Terminal (auto-refreshing fragment)
+# --------------------------------------------------------------------------- #
+def render_terminal():
+    now = datetime.now(timezone.utc)
+    sess = se.get_session_status(now)
+    rate, rate_src = usd_php_rate()
+
+    with st.spinner(f"Fetching live {symbol} data from Yahoo Finance..."):
+        frames, errors, fetched_at = load_symbol_frames(symbol)
+
+    sig = None
+    htfs = me.higher_timeframes_for(timeframe)
+    if timeframe in frames and all(h in frames for h in htfs):
+        sig = me.detect_signal(symbol, timeframe, frames, rr=st.session_state.rr, now_utc=now)
+
+    # AI risk flag (cached; never blocks if no key)
+    news = load_news()
+    fng = load_fng()
+    titles = tuple(h["title"] for h in news["headlines"])
+    ai = load_ai_brief(titles, news["headlines"], fng, bool(get_secret("GEMINI_API_KEY")))
+    flag = ai["risk_flag"]
+    flag_cls = {"NORMAL": "ok", "TREND SHIFT": "info"}.get(flag, "warn")
+    if flag.startswith("NOT EVALUATED"):
+        flag_cls = ""
+
+    s_txt, s_cls, s_sub = scanner_status(sig, errors, symbol)
+    sess_cls = {"warning": "bad", "closed": "warn", "hot": "ok", "normal": "info"}.get(sess["level"], "")
+    st.markdown(
+        f"""<div class="statusbar">
+          <div class="card"><div class="k">Scanner status</div>
+            <div class="v {s_cls}">{s_txt}</div><div class="s">{html.escape(s_sub)}</div></div>
+          <div class="card"><div class="k">Manila session · {sess['manila_dt']:%I:%M %p}</div>
+            <div class="v {sess_cls}">{sess['headline']}</div><div class="s">{html.escape(sess['note'][:90])}</div></div>
+          <div class="card"><div class="k">AI news risk flag</div>
+            <div class="v {flag_cls}">{flag}</div><div class="s">{html.escape('Gemini ' + ai.get('model','') if ai.get('ok') else (ai.get('error') or '')[:80])}</div></div>
+          <div class="card"><div class="k">USD / PHP</div>
+            <div class="v">{'₱' + format(rate, ',.3f') if rate else 'unavailable'}</div>
+            <div class="s">{rate_src}</div></div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    if sess["rollover_warning"]:
+        st.error("🕓 Rollover window (04:30–06:30 Manila): MT5 spreads widen and swaps apply. "
+                 "Signals during this window are unreliable.")
+    if errors:
+        for tf, msg in errors.items():
+            st.warning(f"{symbol} {tf}: {msg}")
+    if not frames:
+        st.info("No market data right now. Yahoo Finance may be rate-limiting or the market "
+                "is closed. Data refreshes automatically; no prices are invented.")
+        return
+    spec = me.SYMBOLS[symbol]
+    digits = spec["digits"]
+    if spec["proxy_note"]:
+        st.caption("ℹ️ " + spec["proxy_note"])
+
+    # Signal banner
+    if sig is None:
+        st.markdown('<div class="sigbox sig-none">Signal unavailable for this timeframe '
+                    '(missing data).</div>', unsafe_allow_html=True)
+    elif sig.direction and (sig.stale or not me.is_symbol_market_open(symbol, now)):
+        st.markdown(f'<div class="sigbox sig-none">⏸ {sig.label} · {symbol} {timeframe} · '
+                    f'market closed / last candle is old: informational only</div>',
+                    unsafe_allow_html=True)
+    elif sig.direction == "BUY":
+        st.markdown(f'<div class="sigbox sig-buy">🟢 {sig.label} · {symbol} {timeframe}</div>',
+                    unsafe_allow_html=True)
+    elif sig.direction == "SELL":
+        st.markdown(f'<div class="sigbox sig-sell">🔴 {sig.label} · {symbol} {timeframe}</div>',
+                    unsafe_allow_html=True)
+    else:
+        st.markdown(f'<div class="sigbox sig-none">⚪ {sig.label} · {symbol} {timeframe} · '
+                    f'waiting for a zone</div>', unsafe_allow_html=True)
+
+    col_chart, col_ticket = st.columns([2.3, 1])
+    with col_chart:
+        if timeframe in frames:
+            st.plotly_chart(build_chart(frames[timeframe], sig, symbol, timeframe),
+                            width="stretch", config={"displaylogo": False})
+        else:
+            st.info(f"No {timeframe} data available.")
+
+    with col_ticket:
+        st.markdown("#### 🎫 MT5 Order Ticket")
+        if sig and sig.direction:
+            lot = me.calc_lot_size(symbol, st.session_state.balance_usd, st.session_state.risk_pct,
+                                   sig.sl_distance, sig.entry, rr=st.session_state.rr)
+            lots_txt = (f"{lot['lots']:.2f}" if not lot["too_small"]
+                        else "0.01 exceeds risk – SKIP")
+            st.markdown(
+                f"""<div class="ticket"><table>
+                <tr><td class="k">Symbol</td><td class="v">{symbol}</td></tr>
+                <tr><td class="k">Direction</td><td class="v {'ok' if sig.direction=='BUY' else 'bad'}">{sig.direction} (Market)</td></tr>
+                <tr><td class="k">Entry</td><td class="v">{fmt(sig.entry, digits)}</td></tr>
+                <tr><td class="k">Stop Loss</td><td class="v bad">{fmt(sig.stop_loss, digits)}</td></tr>
+                <tr><td class="k">Take Profit</td><td class="v ok">{fmt(sig.take_profit, digits)}</td></tr>
+                <tr><td class="k">Recommended Lot Size</td><td class="v">{lots_txt}</td></tr>
+                <tr><td class="k">SL distance</td><td class="v">{fmt(sig.sl_distance, digits)} ({me.price_to_pips(symbol, sig.sl_distance):,.1f} pips)</td></tr>
+                <tr><td class="k">TP distance · R:R</td><td class="v">{fmt(sig.tp_distance, digits)} · 1:{sig.rr}</td></tr>
+                <tr><td class="k">Risk at lot size</td><td class="v">${lot['actual_risk_usd']:,.2f} / {php(lot['actual_risk_usd'], rate)}</td></tr>
+                <tr><td class="k">Potential TP gain</td><td class="v ok">${lot['tp_gain_usd']:,.2f} / {php(lot['tp_gain_usd'], rate)}</td></tr>
+                </table></div>""",
+                unsafe_allow_html=True,
+            )
+            ticket_txt = (
+                f"Symbol:      {symbol}\nDirection:   {sig.direction}\n"
+                f"Entry:       {fmt(sig.entry, digits)}\nStop Loss:   {fmt(sig.stop_loss, digits)}\n"
+                f"Take Profit: {fmt(sig.take_profit, digits)}\n"
+                f"Lot Size:    {lot['lots']:.2f}" + ("  (0.01 exceeds max risk!)" if lot["too_small"] else "")
+            )
+            st.caption("Tap the copy icon ↘ and paste into your notes / MT5:")
+            st.code(ticket_txt, language="text")
+            if lot["too_small"]:
+                st.error(f"Even 0.01 lot risks ${lot['min_lot_risk_usd']:,.2f} "
+                         f"({php(lot['min_lot_risk_usd'], rate)}), above your max risk of "
+                         f"${lot['risk_usd']:,.2f}. Skip this trade or raise balance/risk.")
+            if sig.stale:
+                st.warning("Latest candle is old (market closed or delayed). Do not act on it.")
+            st.caption("Your MT5 price will differ slightly from Yahoo. If it does, keep the "
+                       "same SL/TP *distances* from your actual fill price.")
+            if st.button("📓 Log this signal to journal", width="stretch"):
+                add_journal_row({
+                    "Logged (Manila)": sess["manila_dt"].strftime("%Y-%m-%d %H:%M"),
+                    "Symbol": symbol, "TF": timeframe, "Direction": sig.direction,
+                    "Entry": sig.entry, "Stop Loss": sig.stop_loss, "Take Profit": sig.take_profit,
+                    "Lots": lot["lots"], "Status": "OPEN", "Exit Price": None, "P/L USD": None,
+                    "Notes": f"Auto-logged · RSI {sig.rsi} · flag {flag}",
+                })
+                st.toast("Signal logged to journal ✅")
+                st.rerun(scope="app")
+        else:
+            st.markdown('<div class="ticket">No active BUY/SELL zone on this timeframe. '
+                        'Nothing to enter. The ticket fills in automatically when a zone '
+                        'triggers.</div>', unsafe_allow_html=True)
+        if sig:
+            st.markdown("**Live readings**")
+            st.markdown(
+                f"- Price: `{fmt(sig.price, digits)}`\n"
+                f"- RSI(14): `{sig.rsi}`  ·  ATR(14): `{sig.atr}`\n"
+                f"- BB upper / lower: `{fmt(sig.bb_upper, digits)}` / `{fmt(sig.bb_lower, digits)}`\n"
+                f"- HTF filter: " + ", ".join(f"`{k} {v}`" for k, v in sig.htf_trends.items())
+            )
+            with st.expander("Why this signal state?"):
+                for r in sig.reasons:
+                    st.write("• " + r)
+
+    # Confluence
+    st.markdown("#### 🧭 Multi-Timeframe Confluence")
+    rows, sig_rows = [], []
+    symbols_to_scan = list(me.SYMBOLS.keys()) if scan_all else [symbol]
+    for s in symbols_to_scan:
+        if s == symbol:
+            f, e = frames, errors
+        else:
+            f, e, _ = load_symbol_frames(s)
+        row = me.confluence_row(s, f, e)
+        sg = None
+        if timeframe in f and all(h in f for h in me.higher_timeframes_for(timeframe)):
+            sg = me.detect_signal(s, timeframe, f, rr=st.session_state.rr, now_utc=now)
+        row[f"Signal ({timeframe})"] = sg.label if sg else "NO DATA"
+        row["Price"] = fmt(sg.price, me.SYMBOLS[s]["digits"]) if sg else "-"
+        row["RSI"] = sg.rsi if sg else None
+        row["Market"] = "OPEN" if me.is_symbol_market_open(s, now) else "CLOSED"
+        rows.append(row)
+    conf = pd.DataFrame(rows).set_index("Symbol")
+    st.dataframe(style_trends(conf), width="stretch")
+    st.caption(f"BULLISH = Price > EMA50 > EMA200 · BEARISH = Price < EMA50 < EMA200 · "
+               f"otherwise NEUTRAL. 4h candles are built from 1h data. "
+               f"Data fetched {fetched_at.astimezone(se.MANILA_TZ):%I:%M:%S %p} Manila.")
+
+
+terminal_fragment = st.fragment(run_every=(f"{every}s" if auto else None))(render_terminal)
+
+# --------------------------------------------------------------------------- #
+# Tabs
+# --------------------------------------------------------------------------- #
+tab_term, tab_calc, tab_news, tab_journal = st.tabs(
+    ["📡 Terminal", "🧮 Lot Size Calculator", "📰 News · Sessions · AI", "📓 Signal & Trade Journal"])
+
+with tab_term:
+    terminal_fragment()
+
+# ---------------------------- Lot size calculator --------------------------- #
+with tab_calc:
+    rate, rate_src = usd_php_rate()
+    st.markdown("#### 🧮 MT5 Lot Size Calculator")
+    st.caption(f"USD/PHP used: **{rate:,.3f}** ({rate_src})" if rate else
+               "USD/PHP unavailable: turn on the manual override in the sidebar.")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        calc_sym = st.selectbox("Instrument", list(me.SYMBOLS.keys()),
+                                index=list(me.SYMBOLS).index(symbol), key="calc_sym")
+        st.number_input("MT5 account balance (USD)", min_value=0.0, step=50.0,
+                        key="balance_usd", format="%.2f")
+        st.caption(f"≈ {php(st.session_state.balance_usd, rate)}")
+    with c2:
+        st.number_input("Risk per trade (%)", min_value=0.01, max_value=100.0, step=0.25,
+                        key="risk_pct", format="%.2f")
+        unit = st.radio("Stop-loss distance unit", ["Pips", "Price distance"], horizontal=True,
+                        key="sl_unit")
+        spec = me.SYMBOLS[calc_sym]
+        default_pips = {"XAUUSD": 50.0, "EURUSD": 20.0, "USDJPY": 20.0,
+                        "GBPUSD": 25.0, "BTCUSD": 500.0}[calc_sym]
+        if unit == "Pips":
+            sl_pips = st.number_input(f"Stop-loss distance (pips, 1 pip = {spec['pip_size']})",
+                                      min_value=0.0, value=default_pips, step=1.0,
+                                      key=f"sl_pips_{calc_sym}")
+            sl_dist = me.pips_to_price(calc_sym, sl_pips)
+        else:
+            sl_dist = st.number_input("Stop-loss distance (price units)", min_value=0.0,
+                                      value=me.pips_to_price(calc_sym, default_pips),
+                                      step=spec["pip_size"], format=f"%.{spec['digits']}f",
+                                      key=f"sl_price_{calc_sym}")
+    with c3:
+        live_price = None
+        try:
+            f_calc, _, _ = load_symbol_frames(calc_sym)
+            if "1h" in f_calc:
+                live_price = float(f_calc["1h"]["Close"].iloc[-1])
+        except Exception:  # noqa: BLE001
+            live_price = None
+        price_in = st.number_input(
+            "Current price (live; edit if needed)", min_value=0.0,
+            value=round(live_price, spec["digits"]) if live_price else 0.0,
+            format=f"%.{spec['digits']}f", key=f"price_{calc_sym}",
+            help="Needed for USDJPY pip value. Pre-filled from live Yahoo data.")
+        cs = st.number_input("Contract size (1 lot)", min_value=0.0001,
+                             value=float(spec["contract_size"]), key=f"cs_{calc_sym}",
+                             help="Check MT5 → Market Watch → right-click symbol → Specification.")
+        rr_calc = st.number_input("Reward : Risk", min_value=2.0, value=float(st.session_state.rr),
+                                  step=0.5, key="rr_calc")
+
+    if calc_sym == "USDJPY" and price_in <= 0:
+        st.warning("Enter the current USDJPY price to compute JPY pip value.")
+    else:
+        res = me.calc_lot_size(calc_sym, st.session_state.balance_usd, st.session_state.risk_pct,
+                               sl_dist, price_in or 1.0, rr=rr_calc, contract_size=cs)
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Max risk", f"${res['risk_usd']:,.2f}", php(res["risk_usd"], rate), delta_color="off")
+        if res["too_small"]:
+            m2.metric("Recommended lot", "—", "0.01 too big", delta_color="inverse")
+        else:
+            m2.metric("Recommended lot", f"{res['lots']:.2f}", f"raw {res['raw_lots']:.4f}",
+                      delta_color="off")
+        m3.metric("Actual risk @ lot", f"${res['actual_risk_usd']:,.2f}",
+                  php(res["actual_risk_usd"], rate), delta_color="off")
+        m4.metric(f"TP gain (1:{rr_calc:g})", f"${res['tp_gain_usd']:,.2f}",
+                  php(res["tp_gain_usd"], rate), delta_color="off")
+        if res["too_small"] and sl_dist > 0:
+            st.error(f"⚠️ Even the minimum 0.01 lot would risk ${res['min_lot_risk_usd']:,.2f} "
+                     f"({php(res['min_lot_risk_usd'], rate)}), which exceeds your max risk of "
+                     f"${res['risk_usd']:,.2f}. Use a tighter stop, a larger balance, or skip the trade.")
+        elif sl_dist <= 0:
+            st.info("Enter a stop-loss distance above zero.")
+        st.caption(
+            f"Pip value per 1.00 lot ≈ ${res['pip_value_per_lot_usd']:,.2f} · "
+            f"Loss per 1.00 lot at this SL ≈ ${res['loss_per_lot_usd']:,.2f} · "
+            f"SL = {sl_dist:.{spec['digits']}f} price ({me.price_to_pips(calc_sym, sl_dist):,.1f} pips). "
+            "Lots are rounded DOWN to 0.01. Margin, spread and commission are not included.")
+
+# ---------------------------- News / sessions / AI -------------------------- #
+with tab_news:
+    sess = se.get_session_status()
+    n1, n2 = st.columns([1.3, 1])
+    with n1:
+        st.markdown("#### 🕰️ Manila Trading Session Clock")
+        st.markdown(f"**{sess['manila_time']}** (UTC+8)")
+        lvl_fn = {"warning": st.error, "closed": st.warning, "hot": st.success}.get(sess["level"], st.info)
+        lvl_fn(f"**{sess['headline']}** — {sess['note']}")
+        sched = pd.DataFrame(
+            [{"Session": k, "Today in Manila time": v,
+              "Active now": "🟢" if k in sess["active_sessions"] else "—"}
+             for k, v in sess["windows_manila"].items()]
+            + [{"Session": "Rollover (spreads widen)", "Today in Manila time": "04:30 AM - 06:30 AM",
+                "Active now": "🔴" if sess["rollover_warning"] else "—"}])
+        st.dataframe(sched, hide_index=True, width="stretch")
+    with n2:
+        st.markdown("#### 😨 Crypto Fear & Greed")
+        fng = load_fng()
+        if fng.get("ok"):
+            g = go.Figure(go.Indicator(
+                mode="gauge+number", value=fng["value"],
+                title={"text": fng["classification"], "font": {"size": 14}},
+                gauge={"axis": {"range": [0, 100]}, "bar": {"color": "#e5e7eb"},
+                       "steps": [{"range": [0, 25], "color": "#7f1d1d"},
+                                 {"range": [25, 45], "color": "#b45309"},
+                                 {"range": [45, 55], "color": "#4b5563"},
+                                 {"range": [55, 75], "color": "#166534"},
+                                 {"range": [75, 100], "color": "#14532d"}]}))
+            g.update_layout(template="plotly_dark", height=230, margin=dict(l=20, r=20, t=40, b=10),
+                            paper_bgcolor="#0b0f17")
+            st.plotly_chart(g, width="stretch", config={"displaylogo": False})
+            st.caption(f"alternative.me · updated {fng['updated_manila']} Manila")
+        else:
+            st.info(fng.get("error", "Fear & Greed unavailable."))
+
+    st.markdown("#### 🧠 AI Market Brief")
+    news = load_news()
+    titles = tuple(h["title"] for h in news["headlines"])
+    ai = load_ai_brief(titles, news["headlines"], load_fng(), bool(get_secret("GEMINI_API_KEY")))
+    if ai.get("ok"):
+        st.success(f"**Risk flag: {ai['risk_flag']}**\n\n{ai['brief']}")
+        st.caption(f"Generated by Gemini ({ai.get('model')}). AI summaries can be wrong.")
+    else:
+        st.info(f"Risk flag: **{ai['risk_flag']}** · {ai.get('error') or ''}")
+
+    st.markdown("#### 📰 Latest Market Headlines")
+    if news["headlines"]:
+        for h in news["headlines"]:
+            st.markdown(
+                f'<div class="news">▸ <a href="{html.escape(h["link"], quote=True)}" target="_blank">{html.escape(h["title"])}</a><br>'
+                f'<span class="meta">{html.escape(h["source"])} · {h["published_manila"]} Manila</span></div>',
+                unsafe_allow_html=True)
+            if h["summary"]:
+                st.caption(h["summary"])
+    else:
+        st.info("No headlines could be fetched right now (feeds may be blocking or down).")
+    with st.expander("Feed status"):
+        for src, stt in news["feed_status"].items():
+            st.write(f"{'✅' if stt == 'ok' else '⚠️'} {src}: {stt}")
+
+# ---------------------------- Journal -------------------------------------- #
+with tab_journal:
+    st.markdown("#### 📓 Signal & Demo Trade Journal (Vantage demo)")
+    st.caption("Log signals, then update Status / Exit / P/L when the demo trade closes. "
+               "On Streamlit Cloud the server disk is temporary: **download the CSV** after "
+               "each session and re-upload it next time.")
+
+    with st.expander("➕ Add a trade manually"):
+        with st.form("manual_trade", clear_on_submit=True):
+            a1, a2, a3, a4 = st.columns(4)
+            j_sym = a1.selectbox("Symbol", list(me.SYMBOLS.keys()))
+            j_tf = a2.selectbox("TF", me.TIMEFRAMES, index=1)
+            j_dir = a3.selectbox("Direction", ["BUY", "SELL"])
+            j_lots = a4.number_input("Lots", min_value=0.0, value=0.01, step=0.01, format="%.2f")
+            b1, b2, b3 = st.columns(3)
+            j_entry = b1.number_input("Entry", min_value=0.0, format="%.5f")
+            j_sl = b2.number_input("Stop Loss", min_value=0.0, format="%.5f")
+            j_tp = b3.number_input("Take Profit", min_value=0.0, format="%.5f")
+            j_notes = st.text_input("Notes")
+            if st.form_submit_button("Add to journal"):
+                add_journal_row({
+                    "Logged (Manila)": datetime.now(se.MANILA_TZ).strftime("%Y-%m-%d %H:%M"),
+                    "Symbol": j_sym, "TF": j_tf, "Direction": j_dir, "Entry": j_entry,
+                    "Stop Loss": j_sl, "Take Profit": j_tp, "Lots": j_lots, "Status": "OPEN",
+                    "Exit Price": None, "P/L USD": None, "Notes": j_notes,
+                })
+                st.rerun()
+
+    up = st.file_uploader("Restore journal from CSV", type=["csv"], key=f"up_{st.session_state.journal_ver}")
+    if up is not None:
+        try:
+            restored = _coerce_journal(pd.read_csv(up))
+            st.session_state.journal_base = restored
+            st.session_state.journal_current = restored.copy()
+            st.session_state.journal_ver += 1
+            save_journal(restored)
+            st.success(f"Restored {len(restored)} rows.")
+            st.rerun()
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Could not read CSV: {e}")
+
+    edited = st.data_editor(
+        st.session_state.journal_base,
+        key=f"journal_editor_{st.session_state.journal_ver}",
+        num_rows="dynamic", width="stretch", hide_index=True,
+        column_config={
+            "Status": st.column_config.SelectboxColumn("Status", options=JOURNAL_STATUSES),
+            "Direction": st.column_config.SelectboxColumn("Direction", options=["BUY", "SELL"]),
+            "Symbol": st.column_config.SelectboxColumn("Symbol", options=list(me.SYMBOLS)),
+            "TF": st.column_config.SelectboxColumn("TF", options=me.TIMEFRAMES),
+            "Lots": st.column_config.NumberColumn("Lots", format="%.2f", step=0.01),
+            "P/L USD": st.column_config.NumberColumn("P/L USD", format="$%.2f"),
+        },
+    )
+    edited = _coerce_journal(edited)
+    if not edited.equals(st.session_state.journal_current):
+        st.session_state.journal_current = edited
+        save_journal(edited)
+
+    j = st.session_state.journal_current
+    wins = int((j["Status"] == "WIN").sum())
+    losses = int((j["Status"] == "LOSS").sum())
+    be = int((j["Status"] == "BREAKEVEN").sum())
+    decided = wins + losses
+    pnl = float(j["P/L USD"].fillna(0).sum()) if len(j) else 0.0
+    rate, _ = usd_php_rate()
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Logged", len(j))
+    k2.metric("Open", int((j["Status"] == "OPEN").sum()))
+    k3.metric("Wins / Losses / BE", f"{wins} / {losses} / {be}")
+    k4.metric("Win rate", f"{(wins / decided * 100):.1f}%" if decided else "—")
+    k5.metric("Net P/L", f"${pnl:,.2f}", php(pnl, rate), delta_color="off")
+
+    buf = io.StringIO()
+    j.to_csv(buf, index=False)
+    st.download_button("⬇️ Download journal CSV", buf.getvalue(),
+                       file_name=f"mt5_journal_{datetime.now(se.MANILA_TZ):%Y%m%d_%H%M}.csv",
+                       mime="text/csv", width="stretch")
+
+st.markdown("---")
+st.caption("Data: Yahoo Finance via yfinance (free, may be delayed), open.er-api.com, "
+           "alternative.me, public RSS feeds. Educational use only. Not financial advice.")

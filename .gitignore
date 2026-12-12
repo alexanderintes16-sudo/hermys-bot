@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+journal.csv
+state/
+.streamlit/secrets.toml
+.env

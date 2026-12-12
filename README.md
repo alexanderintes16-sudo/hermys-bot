@@ -1,2 +1,173 @@
-# hermys-bot
-trader analysis and assistance
+# 📡 24/7 MT5 Market Monitor & Buy/Sell Spot Terminal
+
+A free, **read-only, non-custodial** Streamlit dashboard plus a 24/7 Telegram alert bot for
+MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
+
+> ⚠️ **Educational tool, not financial advice.** Signals are mechanical indicator rules on free,
+> possibly delayed Yahoo Finance data. CFDs and crypto are leveraged and high risk. The app never
+> asks for MT5 passwords, broker logins or deposit keys, and it never places trades. Practise on
+> your Vantage **demo** account first.
+
+---
+
+## What's in the box
+
+| File | What it does |
+|---|---|
+| `app.py` | Dark-mode Streamlit terminal: status bar, Plotly chart with Entry/SL/TP zones, MT5 order ticket, confluence table, lot-size calculator with live USD/PHP, news/AI tab, CSV trade journal |
+| `market_engine.py` | yfinance data (15m, 1h, 4h, 1d), EMA 50/200, RSI 14, Bollinger 20/2, ATR 14, trend confluence, BUY/SELL zone rules, SL/TP and lot-size math |
+| `sentiment_engine.py` | Manila session clock and rollover warning, RSS headlines, Crypto Fear & Greed, optional Gemini AI brief and risk flag |
+| `monitor.py` | Standalone Telegram alert worker for GitHub Actions |
+| `requirements.txt` | Pinned dependencies |
+| `.github/workflows/monitor.yml` | Runs `monitor.py` every 15 minutes, 24/7, for free |
+| `.streamlit/config.toml` | Dark theme |
+| `.gitignore` | Keeps your journal and bot state out of Git |
+
+### Signal rules (exactly as implemented)
+
+* **Trend per timeframe:** `BULLISH` if Price > EMA50 > EMA200, `BEARISH` if Price < EMA50 < EMA200, else `NEUTRAL`.
+* **Higher-timeframe filter:** for 15m and 1h it checks **4h and 1d**; for 4h it checks 1d; for 1d it uses 1d itself.
+* **HIGH-PROBABILITY BUY ZONE:** every HTF is Bullish or Neutral **and** the candle's low is at/within 0.2×ATR of the lower Bollinger Band **and** RSI < 35.
+* **HIGH-PROBABILITY SELL / SHORT ZONE:** every HTF is Bearish or Neutral **and** the candle's high is at/within 0.2×ATR of the upper band **and** RSI > 65.
+* **Order levels:** Entry = last price, Stop-Loss = 1.5 × ATR(14) away, Take-Profit = SL distance × R:R (never below 1:2).
+* **4h candles** are built from 1h data because Yahoo has no 4h interval (buckets at 08/12/16/20/00/04 Manila).
+* **Gold** uses `GC=F` (COMEX futures), which normally trades a few dollars above MT5 spot XAUUSD. Use the SL/TP **distances** (shown in price and pips) from your real MT5 price.
+* **Lot size** = (balance × risk%) ÷ (SL distance × contract size), rounded **down** to 0.01. If even 0.01 lot risks more than your limit, the app says so. Check your broker's contract size in MT5 → Market Watch → right-click the symbol → Specification (you can override it in the calculator).
+
+### How the bot remembers what it already sent (4-hour dedupe)
+
+GitHub Actions runners are wiped after every run, so `monitor.py` keeps its memory in
+`state/alert_state.json`, and the workflow **restores it from the GitHub Actions cache before the
+scan and saves it back after**. I chose the cache over committing the file to the repo because a
+commit every time an alert fires would make Streamlit Cloud redeploy your dashboard (and wipe any
+open journal session). The key is `symbol | timeframe | direction`, so a 1h BUY on Gold and a 4h
+BUY on Gold are tracked separately. If the cache is ever lost, the worst case is one repeated alert.
+
+---
+
+## 📱 Setup from a phone browser (about 20 minutes, all free)
+
+You need: a GitHub account, a Telegram account, and (optional) a Google AI Studio key.
+
+> Tip: GitHub's mobile site hides some buttons. If you can't find one, open your browser menu and
+> tick **"Desktop site"**.
+
+### Step 1: Create your Telegram bot
+
+1. In Telegram, open **@BotFather** → send `/newbot` → pick a name and a username ending in `bot`.
+2. BotFather replies with a **token** like `123456789:AA...`. Copy it somewhere safe. **This is your `TELEGRAM_BOT_TOKEN`.** Never paste it into code.
+3. Open your new bot in Telegram and send it any message (for example `hi`).
+4. In your phone browser, open `https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates` (replace `<YOUR_TOKEN>`).
+5. Find `"chat":{"id":` followed by a number. **That number is your `TELEGRAM_CHAT_ID`.**
+   (If the page shows `"result":[]`, send the bot another message and refresh.)
+
+### Step 2 (optional): Get a free Gemini API key
+
+1. Go to **aistudio.google.com** → sign in → **Get API key** → **Create API key**.
+2. Copy it. **This is your `GEMINI_API_KEY`.** Without it everything still works; the risk flag just shows *NOT EVALUATED*.
+
+The app asks for `gemini-2.5-flash` as specified. If Google has retired that model for your key, it
+automatically falls back to `gemini-3.8-flash`. To force a model, add a repository **variable**
+(not secret) called `GEMINI_MODEL` on GitHub, or a secret of the same name on Streamlit.
+
+### Step 3: Create the GitHub repository
+
+1. Sign in at **github.com** → tap **+** (top right) → **New repository**.
+2. Name it, e.g. `hermys-bot`. Choose **Public** (see the note below) and tick **Add a README file**. Tap **Create repository**.
+
+> **Why public?** Running every 15 minutes is ~96 runs a day ≈ 2,900 billed minutes a month. Public
+> repositories get unlimited free Actions minutes; private ones get 2,000/month on the free plan and
+> the bot would stop partway through the month. Nothing secret is in the code: your tokens live in
+> encrypted **Secrets**, and your journal stays on your phone as a CSV download.
+
+### Step 4: Upload the files
+
+**Top-level files** (`app.py`, `market_engine.py`, `sentiment_engine.py`, `monitor.py`, `requirements.txt`, `.gitignore`, and this `README.md`):
+
+1. In your repo tap **Add file → Upload files** → **choose your files** → select them from your phone's downloads.
+2. Scroll down → **Commit changes**.
+
+**Files inside folders** (mobile uploads can't create folders, so create these by typing the path):
+
+1. Tap **Add file → Create new file**.
+2. In the name box type exactly `.github/workflows/monitor.yml` (each `/` creates a folder).
+3. Paste the full contents of `monitor.yml` → **Commit changes**.
+4. Repeat with the name `.streamlit/config.toml` and paste the contents of `config.toml`.
+
+Check the repo now shows: `.github/workflows/monitor.yml`, `.streamlit/config.toml`, `app.py`,
+`market_engine.py`, `monitor.py`, `sentiment_engine.py`, `requirements.txt`, `README.md`, `.gitignore`.
+
+### Step 5: Add your secrets to GitHub
+
+1. Repo → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+2. Add, one at a time (name must match exactly):
+   * `TELEGRAM_BOT_TOKEN` → your BotFather token
+   * `TELEGRAM_CHAT_ID` → the number from getUpdates
+   * `GEMINI_API_KEY` → your AI Studio key (optional)
+
+### Step 6: Turn on and test the 24/7 bot
+
+1. Repo → **Actions** tab. If asked, tap **I understand my workflows, go ahead and enable them**.
+2. Tap **MT5 Market Monitor** → **Run workflow** → tick **Only send a Telegram test message** → **Run workflow**.
+   Within a minute you should get *"✅ MT5 Market Monitor connected"* in Telegram.
+3. Run it again **without** the tick. Open the run → **scan** job to see each symbol's state, or the
+   run's **Summary** page for a table.
+4. From now on it runs automatically every 15 minutes, day and night. Forex and gold are skipped
+   from Friday 17:00 to Sunday 17:00 New York time (around Saturday 05:00–06:00 to Monday
+   05:00–06:00 Manila); BTCUSD is scanned every run, including weekends.
+
+Good to know:
+* GitHub may start scheduled runs a few minutes late at busy times. That's normal.
+* On public repos, GitHub **pauses schedules after 60 days with no repository activity**. If alerts stop, open **Actions** and re-enable the workflow, or make any small commit.
+* If Yahoo blocks GitHub's servers for a while, the run logs show "data error" and the bot catches up on the next run. It never invents prices.
+
+### Step 7: Deploy the dashboard on Streamlit Community Cloud
+
+1. Go to **share.streamlit.io** → **Continue with GitHub** → authorize.
+2. Tap **Create app** → **Deploy a public app from GitHub** (*"Yup, I have an app"*).
+3. Repository: `your-username/hermys-bot` · Branch: `main` · Main file path: `app.py`.
+4. Open **Advanced settings**:
+   * **Python version:** 3.13 (the pinned packages were tested on 3.13).
+   * **Secrets:** paste
+     ```toml
+     GEMINI_API_KEY = "your-gemini-key-here"
+     ```
+     (leave it empty if you skipped Gemini). Telegram secrets are **not** needed here.
+5. Tap **Deploy**. The first build takes 2–4 minutes. Bookmark the `*.streamlit.app` link and use
+   **Add to Home Screen** for an app-like icon.
+
+Notes:
+* The free Streamlit app sleeps after a period without visitors; opening the link wakes it up. Your
+  Telegram alerts don't depend on it, because GitHub Actions runs those.
+* **Journal:** Streamlit Cloud storage is temporary. Tap **Download journal CSV** after each session
+  and use **Restore journal from CSV** next time.
+
+---
+
+## Using the terminal
+
+1. **Sidebar:** pick the instrument and signal timeframe, set Reward:Risk (min 2.0), and switch on
+   the USD/PHP override if you want your own rate.
+2. **Status bar:** scanner status (LIVE / MARKET CLOSED / STALE / RATE LIMITED), the active Manila
+   session or rollover warning (04:30–06:30 Manila), the AI risk flag, and live USD/PHP.
+3. **Order ticket:** when a zone triggers, copy Symbol, Direction, Entry, SL, TP and Lot into MT5
+   (New Order → Market Execution, set SL/TP). If your MT5 price differs, keep the same distances.
+4. **Lot Size Calculator tab:** enter balance (USD, shown in PHP too), risk %, and SL in pips or
+   price. The order ticket uses the same balance and risk %.
+5. **Journal tab:** log signals, then set Status (WIN/LOSS/BREAKEVEN), Exit Price and P/L. Win
+   rate = wins ÷ (wins + losses).
+
+## Running locally (optional)
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py                       # dashboard
+python monitor.py --dry-run                # one scan, prints alerts, sends nothing
+TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... python monitor.py --test-telegram
+```
+
+## Data sources
+
+Yahoo Finance via `yfinance` (no key) · open.er-api.com (USD/PHP, falls back to Yahoo `PHP=X`) ·
+alternative.me Fear & Greed · RSS: investingLive (formerly ForexLive), FXStreet, Investing.com,
+CoinDesk · Google Gemini (optional). Feeds that fail are skipped and listed under **Feed status**.
