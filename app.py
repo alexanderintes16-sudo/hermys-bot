@@ -796,7 +796,7 @@ with tab_journal:
                        .strftime("%Y-%m-%d %H:%M"), "Symbol": t["symbol"], "TF": t["timeframe"],
                        "Direction": t["direction"], "Entry": t["entry"], "Stop Loss": t["stop_loss"],
                        "Take Profit": t["take_profit"], "Grade": t.get("grade", "—"),
-                       "You": {"TOOK": "✅ took", "SKIPPED": "⏭ skipped"}.get(t.get("user_action"), "—")}
+                       "You": {"TOOK": "✅ took", "PLACED": "🤖 robot", "SKIPPED": "⏭ skipped"}.get(t.get("user_action"), "—")}
                 if closed:
                     row.update({"Result": t["outcome"], "R": t["r"],
                                 "Closed (Manila)": datetime.fromisoformat(t["closed_utc"])

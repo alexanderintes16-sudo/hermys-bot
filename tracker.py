@@ -118,7 +118,7 @@ def stats(tracker: dict) -> dict:
     losses = sum(1 for t in closed if t["outcome"] == "LOSS")
     expired = sum(1 for t in closed if t["outcome"] == "EXPIRED")
     breakevens = sum(1 for t in closed if t["outcome"] == "BREAKEVEN")
-    taken = [t for t in closed if t.get("user_action") == "TOOK"]
+    taken = [t for t in closed if t.get("user_action") in ("TOOK", "PLACED")]
     t_w = sum(1 for t in taken if t["outcome"] == "WIN")
     t_l = sum(1 for t in taken if t["outcome"] == "LOSS")
     total_r = round(sum(float(t.get("r", 0)) for t in closed), 2)

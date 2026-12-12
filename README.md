@@ -195,6 +195,7 @@ Alert filters (all optional, same Variables tab):
 | `STRICT_TREND` | `false` | `true`: 4h and 1d must both point the trade's way |
 | `SESSIONS_ONLY` | `false` | `true`: only alert during London/New York hours |
 | `BREAKEVEN_ALERT` | `true` | `false` turns off the 🔒 move-to-breakeven message |
+| `MT5_ROBOT` | `false` | `true` adds a 🤖 *Place on MT5* button (needs the robot in [mt5/README.md](mt5/README.md)) |
 
 These are **Variables**, not Secrets, because they're not private.
 

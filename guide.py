@@ -77,7 +77,8 @@ def render_guide() -> None:
         "| `MIN_GRADE` | C (send all) | `A` = only the top grade |\n"
         "| `STRICT_TREND` | false | `true` = fewer, slightly cleaner alerts |\n"
         "| `SESSIONS_ONLY` | false | `true` = only London/New York hours |\n"
-        "| `BREAKEVEN_ALERT` | true | `false` turns the 🔒 message off |"
+        "| `BREAKEVEN_ALERT` | true | `false` turns the 🔒 message off |\n"
+        "| `MT5_ROBOT` | false | `true` adds a 🤖 Place on MT5 button (needs the MT5 robot on a Windows PC/VPS) |"
     )
 
     st.markdown("#### 📖 Words you'll see (glossary)")

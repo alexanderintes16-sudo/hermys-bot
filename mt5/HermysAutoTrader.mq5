@@ -3,9 +3,9 @@
 //| Places the hermys bot's Telegram alerts as real orders in MT5.   |
 //|                                                                  |
 //| How it works                                                     |
-//|  * Every minute it downloads the bot's tracker.json from your    |
-//|    GitHub repo (bot-data branch).                                |
-//|  * Any NEW alert (younger than MaxAlertAgeMin) is opened at      |
+//|  * Every minute it checks Telegram for your "Place on MT5" taps   |
+//|    and downloads the bot's tracker.json (bot-data branch).       |
+//|  * An alert you tapped (younger than MaxAlertAgeMin) is opened at|
 //|    market, with the same SL/TP DISTANCES as the alert, measured  |
 //|    from YOUR MT5 price (so the gold futures proxy doesn't matter)|
 //|  * Lot size = RiskPercent of your balance at the Stop Loss.      |
@@ -20,6 +20,7 @@
 //| Setup: Tools > Options > Expert Advisors > tick "Allow algorithmic|
 //| trading" and "Allow WebRequest for listed URL", then add         |
 //|   https://raw.githubusercontent.com                              |
+//|   https://api.telegram.org                                       |
 //+------------------------------------------------------------------+
 #property copyright "hermys-bot (educational)"
 #property version   "1.00"
@@ -27,10 +28,13 @@
 #include <Trade/Trade.mqh>
 
 input string GitHubRepo        = "alexanderintes16-sudo/hermys-bot"; // your GitHub user/repo
+input string TelegramBotToken  = "";      // the same token as your GitHub secret (stays on this PC)
+input string TelegramChatId    = "";      // the same chat id as your GitHub secret
+input bool   RequireTelegramTap = true;   // true: only trade alerts you tapped "Place on MT5" on
 input string SymbolSuffix      = "";      // e.g. "+" if Market Watch shows XAUUSD+
 input double RiskPercent       = 1.0;     // % of balance lost if Stop Loss is hit
 input double MaxLot            = 0.10;    // hard cap per trade
-input int    MaxAlertAgeMin    = 30;      // ignore alerts older than this
+input int    MaxAlertAgeMin    = 45;      // ignore alerts older than this
 input int    MaxOpenTrades     = 3;       // max robot trades open at once
 input bool   MoveToBreakeven   = true;    // SL -> entry at +BreakevenAtR
 input double BreakevenAtR      = 1.0;
@@ -46,6 +50,12 @@ datetime g_lastPoll = 0;
 int OnInit()
 {
    long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   if(RequireTelegramTap && (TelegramBotToken == "" || TelegramChatId == ""))
+   {
+      Alert("HermysAutoTrader: fill in TelegramBotToken and TelegramChatId in the Inputs tab ",
+            "(or set RequireTelegramTap=false to trade every alert).");
+      return(INIT_PARAMETERS_INCORRECT);
+   }
    if(mode != ACCOUNT_TRADE_MODE_DEMO && !AllowRealAccount)
    {
       Alert("HermysAutoTrader: this is not a DEMO account. The robot is switched off. ",
@@ -132,15 +142,89 @@ int RobotPositions()
    return n;
 }
 
-string DoneKey(const string id)
+string DoneKey(const string id) { return StringSubstr("hermys_" + id, 0, 63); }
+string TapKey(const string id)  { return StringSubstr("hermys_tap_" + id, 0, 63); }
+
+//+------------------------------------------------------------------+
+//| Telegram                                                          |
+//+------------------------------------------------------------------+
+string JsonEscape(string t)
 {
-   string k = "hermys_" + id;
-   return StringSubstr(k, 0, 63);
+   StringReplace(t, "\\", "\\\\");
+   StringReplace(t, "\"", "\\\"");
+   StringReplace(t, "\n", "\\n");
+   return t;
+}
+
+bool TgCall(const string method, const string json, string &reply)
+{
+   string url = "https://api.telegram.org/bot" + TelegramBotToken + "/" + method;
+   char post[], result[];
+   string headers;
+   StringToCharArray(json, post, 0, WHOLE_ARRAY, CP_UTF8);
+   int n = ArraySize(post);
+   if(n > 0 && post[n - 1] == 0) ArrayResize(post, n - 1);   // drop the trailing \0
+   ResetLastError();
+   int code = WebRequest("POST", url, "Content-Type: application/json\r\n", 10000, post, result, headers);
+   if(code == -1)
+   {
+      Print("Telegram call failed (error ", GetLastError(), "). Add https://api.telegram.org in ",
+            "Tools > Options > Expert Advisors > Allow WebRequest for listed URL.");
+      return false;
+   }
+   reply = CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
+   if(code != 200) { Print("Telegram ", method, ": HTTP ", code); return false; }
+   return true;
+}
+
+void TgSend(const string text)
+{
+   if(TelegramBotToken == "" || TelegramChatId == "") return;
+   string r;
+   TgCall("sendMessage", "{\"chat_id\":\"" + TelegramChatId + "\",\"text\":\"" + JsonEscape(text) + "\"}", r);
+}
+
+// Reads "Place on MT5" taps. No offset is sent, so the taps stay available
+// for the GitHub bot, which records them in the journal on its next run.
+void ReadTaps()
+{
+   string body;
+   if(!TgCall("getUpdates", "{\"timeout\":0}", body)) return;
+   string chatPat = "\"chat\":{\"id\":" + TelegramChatId + ",";
+   string tapPat  = "\"data\":\"place|";
+   int p = 0;
+   while(true)
+   {
+      int u = StringFind(body, "{\"update_id\":", p);
+      if(u < 0) break;
+      int next = StringFind(body, "{\"update_id\":", u + 1);
+      string upd = (next < 0) ? StringSubstr(body, u) : StringSubstr(body, u, next - u);
+      p = u + 1;
+      int d = StringFind(upd, tapPat);
+      if(d < 0 || StringFind(upd, chatPat) < 0) continue;      // not a Place tap from your chat
+      int s0 = d + StringLen(tapPat);
+      int s1 = StringFind(upd, "\"", s0);
+      if(s1 < 0) continue;
+      string id = StringSubstr(upd, s0, s1 - s0);
+      if(GlobalVariableCheck(TapKey(id)) || GlobalVariableCheck(DoneKey(id))) continue;
+      GlobalVariableSet(TapKey(id), (double)TimeGMT());
+      Print(id, ": you tapped Place on MT5");
+      int c = StringFind(upd, "\"callback_query\":{\"id\":\"");
+      if(c >= 0)
+      {
+         int c0 = c + StringLen("\"callback_query\":{\"id\":\"");
+         int c1 = StringFind(upd, "\"", c0);
+         string r;
+         TgCall("answerCallbackQuery", "{\"callback_query_id\":\"" + StringSubstr(upd, c0, c1 - c0) +
+                "\",\"text\":\"Placing on MT5...\"}", r);
+      }
+   }
 }
 
 //+------------------------------------------------------------------+
 void Poll()
 {
+   if(RequireTelegramTap) ReadTaps();
    string body;
    if(!Download(body)) return;
    int start = StringFind(body, "\"open\"");
@@ -166,16 +250,17 @@ void HandleAlert(const string obj)
 {
    string id = JsonStr(obj, "id");
    if(id == "" || GlobalVariableCheck(DoneKey(id))) return;
+   if(RequireTelegramTap && !GlobalVariableCheck(TapKey(id))) return;   // not tapped (yet)
 
    datetime opened = IsoToTime(JsonStr(obj, "opened_utc"));
    int ageMin = (int)((TimeGMT() - opened) / 60);
    if(opened == 0 || ageMin > MaxAlertAgeMin)
    {
       GlobalVariableSet(DoneKey(id), 0);   // too old: never trade it
-      Print(id, ": skipped, alert is ", ageMin, " min old");
+      Skip(id, "the alert is " + IntegerToString(ageMin) + " min old");
       return;
    }
-   if(RobotPositions() >= MaxOpenTrades) { Print(id, ": waiting, max open trades reached"); return; }
+   if(RobotPositions() >= MaxOpenTrades) { GlobalVariableSet(DoneKey(id), 0); Skip(id, "you already have " + IntegerToString(MaxOpenTrades) + " robot trades open"); return; }
 
    string base = JsonStr(obj, "symbol");
    string sym  = base + SymbolSuffix;
@@ -185,7 +270,7 @@ void HandleAlert(const string obj)
    double tpDist = MathAbs(JsonNum(obj, "take_profit") - entry);
    if(slDist <= 0 || tpDist <= 0 || (dir != "BUY" && dir != "SELL")) return;
 
-   if(!SymbolSelect(sym, true)) { Print(id, ": symbol ", sym, " not found. Check SymbolSuffix."); GlobalVariableSet(DoneKey(id), 0); return; }
+   if(!SymbolSelect(sym, true)) { GlobalVariableSet(DoneKey(id), 0); Skip(id, "symbol " + sym + " not found in MT5 (check SymbolSuffix)"); return; }
 
    MqlTick tk;
    if(!SymbolInfoTick(sym, tk)) return;
@@ -196,7 +281,7 @@ void HandleAlert(const string obj)
    if(StringFind(base, "XAU") < 0 && MathAbs(price - entry) > MaxEntryDriftR * slDist)
    {
       GlobalVariableSet(DoneKey(id), 0);
-      Print(id, ": skipped, price already moved too far from the alert entry");
+      Skip(id, "price already moved too far from the alert entry");
       return;
    }
 
@@ -216,7 +301,7 @@ void HandleAlert(const string obj)
    if(lots < vmin)
    {
       GlobalVariableSet(DoneKey(id), 0);
-      Print(id, ": skipped, even the smallest lot (", vmin, ") risks more than ", RiskPercent, "%");
+      Skip(id, "even the smallest lot risks more than " + DoubleToString(RiskPercent, 1) + "% of your balance");
       return;
    }
    lots = NormalizeDouble(MathMin(lots, vmax), 2);
@@ -227,12 +312,29 @@ void HandleAlert(const string obj)
    if(ok && (trade.ResultRetcode() == TRADE_RETCODE_DONE || trade.ResultRetcode() == TRADE_RETCODE_PLACED))
    {
       GlobalVariableSet(DoneKey(id), (double)trade.ResultOrder());
-      PrintFormat("%s: opened %s %.2f %s  SL %s  TP %s", id, dir, lots, sym,
-                  DoubleToString(sl, digits), DoubleToString(tp, digits));
+      string msg = StringFormat("Placed on MT5: %s %s %.2f lots at %s | SL %s | TP %s", dir, sym, lots,
+                                DoubleToString(trade.ResultPrice() > 0 ? trade.ResultPrice() : price, digits),
+                                DoubleToString(sl, digits), DoubleToString(tp, digits));
+      Print(id, ": ", msg);
+      TgSend("🤖 " + msg);
    }
    else
+   {
       Print(id, ": order failed, retcode ", trade.ResultRetcode(), " ", trade.ResultRetcodeDescription(),
             ". Will retry next minute while the alert is fresh.");
+      if(!GlobalVariableCheck(DoneKey(id) + "_f"))
+      {
+         GlobalVariableSet(StringSubstr(DoneKey(id) + "_f", 0, 63), 0);
+         TgSend("🤖 MT5 refused the order for " + sym + ": " + trade.ResultRetcodeDescription() +
+                ". The robot will keep trying for a few minutes.");
+      }
+   }
+}
+
+void Skip(const string id, const string why)
+{
+   Print(id, ": not placed, ", why);
+   if(RequireTelegramTap) TgSend("🤖 Not placed: " + why + ". (" + id + ")");
 }
 
 //+------------------------------------------------------------------+

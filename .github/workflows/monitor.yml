@@ -73,6 +73,7 @@ jobs:
           STRICT_TREND: ${{ vars.STRICT_TREND }}
           SESSIONS_ONLY: ${{ vars.SESSIONS_ONLY }}
           BREAKEVEN_ALERT: ${{ vars.BREAKEVEN_ALERT }}
+          MT5_ROBOT: ${{ vars.MT5_ROBOT }}
           ALERT_STATE_FILE: state/alert_state.json
         run: python monitor.py ${{ inputs.test_telegram && '--test-telegram' || '' }}
 

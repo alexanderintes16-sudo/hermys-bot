@@ -131,9 +131,12 @@ def send_telegram(token: str, chat_id: str, text: str, reply_markup: Optional[di
     return res.get("message_id") if isinstance(res, dict) else None
 
 
-def alert_buttons(trade_id: str, copy_text: str) -> dict:
-    return {"inline_keyboard": [
-        [{"text": "📋 Copy order", "copy_text": {"text": copy_text[:256]}}],
+def alert_buttons(trade_id: str, copy_text: str, robot: bool = False) -> dict:
+    rows = [[{"text": "📋 Copy order", "copy_text": {"text": copy_text[:256]}}]]
+    if robot:
+        # Read straight from Telegram by the HermysAutoTrader robot in MT5 (mt5/README.md)
+        rows.append([{"text": "🤖 Place on MT5", "callback_data": f"place|{trade_id}"[:64]}])
+    return {"inline_keyboard": rows + [
         [{"text": "✅ I took it", "callback_data": f"took|{trade_id}"[:64]},
          {"text": "⏭ Skip", "callback_data": f"skip|{trade_id}"[:64]}],
     ]}
@@ -155,13 +158,15 @@ def process_button_presses(book: dict, token: str, chat_id: str) -> int:
             continue                      # only the owner's chat may update the journal
         action, _, trade_id = (cq.get("data") or "").partition("|")
         trade = tk.find_trade(book, trade_id)
-        if action not in ("took", "skip") or trade is None:
+        if action not in ("took", "skip", "place") or trade is None:
             continue
-        trade["user_action"] = "TOOK" if action == "took" else "SKIPPED"
+        trade["user_action"] = {"took": "TOOK", "skip": "SKIPPED", "place": "PLACED"}[action]
         trade["user_action_utc"] = datetime.now(timezone.utc).isoformat()
         handled += 1
-        label = "✅ You took this trade" if action == "took" else "⏭ You skipped this one"
-        tg_api(token, "answerCallbackQuery", {"callback_query_id": cq["id"], "text": label})
+        label = {"took": "✅ You took this trade", "skip": "⏭ You skipped this one",
+                 "place": "🤖 Sent to your MT5 robot"}[action]
+        if action != "place":   # the MT5 robot already answered its own button
+            tg_api(token, "answerCallbackQuery", {"callback_query_id": cq["id"], "text": label})
         rows = [r for r in ((msg.get("reply_markup") or {}).get("inline_keyboard") or [])
                 if any("copy_text" in b for b in r)]
         rows.append([{"text": label, "callback_data": "noop"}])
@@ -188,6 +193,7 @@ def settings() -> dict:
         "strict_trend": _env_bool("STRICT_TREND", DEFAULT_STRICT_TREND),
         "sessions_only": _env_bool("SESSIONS_ONLY", DEFAULT_SESSIONS_ONLY),
         "breakeven": _env_bool("BREAKEVEN_ALERT", True),
+        "robot": _env_bool("MT5_ROBOT", False),
     }
 
 
@@ -443,7 +449,7 @@ def main() -> int:
     cfg = settings()
     print(f"[settings] symbols {','.join(cfg['symbols'])} | timeframes {','.join(cfg['timeframes'])} | min grade {cfg['min_grade']} | "
           f"strict trend {cfg['strict_trend']} | London/NY only {cfg['sessions_only']} | "
-          f"breakeven alerts {cfg['breakeven']}")
+          f"breakeven alerts {cfg['breakeven']} | MT5 robot button {cfg['robot']}")
     if not dry_run:
         try:
             n = process_button_presses(book, token, chat_id)
@@ -521,7 +527,7 @@ def main() -> int:
                 print("----- DRY RUN ALERT -----\n" + text + "\n-------------------------")
                 continue
             tid = tk.trade_id(sig, now)
-            msg_id = send_telegram(token, chat_id, text, alert_buttons(tid, copy_text_for(sig)))
+            msg_id = send_telegram(token, chat_id, text, alert_buttons(tid, copy_text_for(sig), cfg["robot"]))
             if msg_id:
                 state[f"{sig.symbol}|{sig.timeframe}|{sig.direction}"] = now.isoformat()
                 tk.register_alert(book, sig, now, risk_flag, message_id=msg_id)

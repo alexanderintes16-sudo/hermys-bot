@@ -5,14 +5,23 @@ on your own Windows PC that stays switched on, or on a Windows VPS (a rented clo
 $10–15/month; ask Vantage support whether they offer a free one). Trades it opens also show up in
 your MT5 phone app, because it's the same account.
 
+## How you use it
+1. A Telegram alert arrives with a **🤖 Place on MT5** button.
+2. If you like it, tap the button. Within about a minute the robot opens the trade and Telegram
+   replies *"🤖 Placed on MT5: BUY EURUSD 0.05 lots…"* (or says why it didn't).
+3. Open MT5 on your phone: the trade is there with Stop Loss and Take Profit already set.
+
+No tap = no trade. Taps on alerts older than 45 minutes are refused.
+
 ## What it does
-* Every minute it reads the bot's public results file
-  `https://raw.githubusercontent.com/<you>/<repo>/bot-data/tracker.json`.
-* Each **new** Telegram alert (less than 30 minutes old) is opened at market with the same Stop
-  Loss and Take Profit **distances**, measured from *your* MT5 price.
+* Every minute it checks Telegram for your taps and reads the bot's public results file
+  `https://raw.githubusercontent.com/<you>/<repo>/bot-data/tracker.json` for the alert's levels.
+* A tapped alert is opened at market with the same Stop Loss and Take Profit **distances**,
+  measured from *your* MT5 price.
 * Lot size = 1% of your balance at the Stop Loss (change `RiskPercent`), capped by `MaxLot`.
 * At +1R it moves the Stop Loss to your entry (breakeven), like the 🔒 Telegram message says.
-* It never needs your password, and it **refuses to run on a real-money account** unless you change
+* It never needs your MT5 password. Your Telegram bot token is typed into MT5 on your own
+  PC/VPS only. It **refuses to run on a real-money account** unless you change
   `AllowRealAccount` to true. Keep it false.
 
 ## Setup (about 10 minutes, on the Windows PC/VPS)
@@ -21,8 +30,13 @@ your MT5 phone app, because it's the same account.
 3. Back in MT5, in the **Navigator** panel right-click **Expert Advisors → Refresh**.
    (If it shows no icon, double-click the file to open MetaEditor and press **Compile** / F7.)
 4. **Tools → Options → Expert Advisors**: tick **Allow algorithmic trading** and
-   **Allow WebRequest for listed URL**, then add `https://raw.githubusercontent.com` → OK.
+   **Allow WebRequest for listed URL**, then add these two lines → OK:
+   * `https://raw.githubusercontent.com`
+   * `https://api.telegram.org`
 5. Open any chart (e.g. EURUSD H1), drag **HermysAutoTrader** onto it. In the **Inputs** tab check:
+   * `TelegramBotToken` = the same token you saved in GitHub secrets (from @BotFather)
+   * `TelegramChatId` = the same chat id you saved in GitHub secrets
+   * `RequireTelegramTap` = true (set false only if you want **every** alert traded without asking)
    * `GitHubRepo` = `alexanderintes16-sudo/hermys-bot`
    * `SymbolSuffix` = the ending your symbols have in Market Watch (e.g. `+`), or empty
    * `RiskPercent` = 1, `MaxLot` = 0.10
@@ -30,6 +44,9 @@ your MT5 phone app, because it's the same account.
 6. Make sure the **Algo Trading** button on the toolbar is green. A small hat icon on the chart's
    top-right corner means the robot is on.
 7. Look at the **Toolbox → Experts** tab: you should see `HermysAutoTrader started`.
+
+8. Turn on the button in the alerts: GitHub repo → **Settings → Secrets and variables → Actions →
+   Variables** → New repository variable → Name `MT5_ROBOT`, Value `true`.
 
 Leave MT5 open. If the PC sleeps or MT5 closes, the robot stops (alerts still arrive on Telegram).
 
