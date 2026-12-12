@@ -26,6 +26,7 @@ import requests
 import streamlit as st
 
 import backtest_engine as bt
+import guide
 import market_engine as me
 import sentiment_engine as se
 
@@ -36,7 +37,7 @@ st.set_page_config(
     page_title="MT5 Market Monitor & Spot Terminal",
     page_icon="📡",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 CSS = """
@@ -212,11 +213,13 @@ def php(usd: float | None, rate: float | None) -> str:
 # --------------------------------------------------------------------------- #
 with st.sidebar:
     st.markdown("### 📡 MT5 Spot Terminal")
+    st.caption("New here? Open the **📘 Start Here** tab first.")
     symbol = st.selectbox("Instrument", list(me.SYMBOLS.keys()), index=0,
                           format_func=lambda s: f"{s}  ·  {me.SYMBOLS[s]['name']}")
-    timeframe = st.radio("Signal timeframe", me.TIMEFRAMES, index=1, horizontal=True)
+    timeframe = st.radio("Signal timeframe", me.TIMEFRAMES, index=1, horizontal=True,
+                         help="How long each chart candle lasts. 1h is a good start: fewer false signals than 15m, more chances than 4h/1d.")
     st.number_input("Reward : Risk (min 2.0)", min_value=2.0, max_value=10.0, step=0.5,
-                    key="rr", help="TP distance = SL distance x this. Never below 1:2.")
+                    key="rr", help="How much you aim to win for every $1 you risk. 2 = aim for $2 per $1. Never below 1:2.")
     scan_all = st.toggle("Scan all 5 symbols", value=True,
                          help="Builds the full confluence matrix. Uses more Yahoo requests.")
     st.divider()
@@ -410,6 +413,19 @@ def render_terminal():
     else:
         st.markdown(f'<div class="sigbox sig-none">⚪ {sig.label} · {symbol} {timeframe} · '
                     f'waiting for a zone</div>', unsafe_allow_html=True)
+    if sig is not None:
+        if sig.direction and (sig.stale or not me.is_symbol_market_open(symbol, now)):
+            plain = "The market is closed right now, so don't trade this. It's only shown for learning."
+        elif sig.direction == "BUY":
+            plain = ("**In plain words:** price dipped to an unusually low point while the bigger trend is "
+                     "up or flat. If you take it, copy the ticket below into MT5 as a **Buy** on your demo account.")
+        elif sig.direction == "SELL":
+            plain = ("**In plain words:** price spiked to an unusually high point while the bigger trend is "
+                     "down or flat. If you take it, copy the ticket below into MT5 as a **Sell** on your demo account.")
+        else:
+            plain = ("**In plain words:** nothing to do right now. The app keeps checking, and the bot will "
+                     "message you on Telegram when a 1h or 4h zone appears.")
+        st.markdown(plain)
 
     col_chart, col_ticket = st.columns([2.3, 1])
     with col_chart:
@@ -513,9 +529,12 @@ terminal_fragment = st.fragment(run_every=(f"{every}s" if auto else None))(rende
 # --------------------------------------------------------------------------- #
 # Tabs
 # --------------------------------------------------------------------------- #
-tab_term, tab_calc, tab_news, tab_bt, tab_journal = st.tabs(
-    ["📡 Terminal", "🧮 Lot Size Calculator", "📰 News · Sessions · AI", "🧪 Backtest",
+tab_guide, tab_term, tab_calc, tab_news, tab_bt, tab_journal = st.tabs(
+    ["📘 Start Here", "📡 Terminal", "🧮 Lot Size Calculator", "📰 News · Sessions · AI", "🧪 Backtest",
      "📓 Signal & Trade Journal"])
+
+with tab_guide:
+    guide.render_guide()
 
 with tab_term:
     terminal_fragment()
@@ -535,7 +554,9 @@ with tab_calc:
         st.caption(f"≈ {php(st.session_state.balance_usd, rate)}")
     with c2:
         st.number_input("Risk per trade (%)", min_value=0.01, max_value=100.0, step=0.25,
-                        key="risk_pct", format="%.2f")
+                        key="risk_pct", format="%.2f",
+                        help="How much of your account you accept losing if the Stop Loss is hit. "
+                             "1% is a common safe choice for beginners.")
         unit = st.radio("Stop-loss distance unit", ["Pips", "Price distance"], horizontal=True,
                         key="sl_unit")
         spec = me.SYMBOLS[calc_sym]

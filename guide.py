@@ -1,0 +1,86 @@
+"""
+guide.py - plain-language "Start Here" tab for beginners.
+Kept separate from app.py so the explanations are easy to edit.
+"""
+
+import streamlit as st
+
+
+def render_guide() -> None:
+    st.markdown("### 📘 Start Here: how this app works, in plain words")
+    st.info(
+        "**In one sentence:** this app watches Gold, EUR/USD, USD/JPY, GBP/USD and Bitcoin for you, "
+        "and when prices hit a spot that its rules like, it shows you the numbers to type into "
+        "MetaTrader 5 and sends you a Telegram message. **You** decide whether to trade. "
+        "It never touches your money or your MT5 account."
+    )
+
+    st.markdown("#### 🗺️ The 5 tabs")
+    st.markdown(
+        "| Tab | What it's for | When to use it |\n"
+        "|---|---|---|\n"
+        "| 📡 **Terminal** | Live chart, signal and the ready-to-type MT5 order ticket | Whenever you get an alert, or to check the market |\n"
+        "| 🧮 **Lot Size Calculator** | Tells you how big a trade to open so one loss stays small | **Before every trade**, and to set your balance and risk % |\n"
+        "| 📰 **News · Sessions · AI** | Which markets are open in Manila right now, latest headlines, mood of the market | Before trading, to avoid big news and bad hours |\n"
+        "| 🧪 **Backtest** | Shows how the signals did in the past | Once a week, to decide which markets are worth following |\n"
+        "| 📓 **Journal** | Your diary of demo trades and your real win rate | After each trade closes |"
+    )
+
+    st.markdown("#### ✅ What to do when a Telegram alert arrives")
+    st.markdown(
+        "1. **Check the time.** If it's 4:30–6:30 AM Manila, skip it: spreads are wide then.\n"
+        "2. **Check the AI risk flag** in the alert. If it says **CAUTION**, big news is around: skip, or use a smaller size.\n"
+        "3. **Open the Terminal tab**, pick the same symbol and timeframe, and look at the ticket.\n"
+        "4. **Check the lot size.** If it says *0.01 exceeds risk – SKIP*, your account is too small for that stop. Skip it.\n"
+        "5. **In MT5 (demo):** New Order → choose the symbol → *Market Execution* → type the **lot**, "
+        "**Stop Loss** and **Take Profit** → Buy or Sell.\n"
+        "6. **Gold tip:** the app's gold price is a few dollars different from Vantage's. Keep the same "
+        "*distance*: if the ticket says SL is $8.50 below entry, put your SL $8.50 below **your** fill price.\n"
+        "7. **Log it** in the Journal, and update it to WIN or LOSS when MT5 closes the trade.\n"
+        "8. **Don't touch it** in between. Let the Stop Loss or Take Profit do the work."
+    )
+
+    st.markdown("#### 🚦 Reading a signal")
+    c1, c2, c3 = st.columns(3)
+    c1.success("**🟢 HIGH-PROBABILITY BUY ZONE**\n\nPrice dropped to an unusually low point while the bigger trend is up or flat. The idea: buy the dip.")
+    c2.error("**🔴 HIGH-PROBABILITY SELL ZONE**\n\nPrice jumped to an unusually high point while the bigger trend is down or flat. The idea: sell the spike.")
+    c3.warning("**⚪ NO SIGNAL / ⏸ CLOSED**\n\nNothing to do. Waiting is a normal, good result. Most of the time there is no signal.")
+    st.caption("“High-probability” is just the name of the rule. No signal is guaranteed: many will lose. "
+               "The strategy only works if wins (worth 2×) outnumber about 1 in 3 trades.")
+
+    st.markdown("#### 📖 Words you'll see (glossary)")
+    terms = {
+        "Timeframe (15m, 1h, 4h, 1d)": "How much time one candle on the chart covers. 1h = each candle is one hour. Bigger timeframes give fewer but calmer signals.",
+        "Trend: BULLISH / BEARISH / NEUTRAL": "Bullish = prices are generally going up. Bearish = going down. Neutral = no clear direction.",
+        "EMA 50 / EMA 200": "Average price lines (orange and purple on the chart). Price above both = uptrend; below both = downtrend.",
+        "RSI": "A 0–100 gauge of how fast price moved. Under 35 = sold off a lot (maybe too cheap). Over 65 = bought up a lot (maybe too expensive).",
+        "Bollinger Bands": "The blue band around price. Touching the bottom edge = unusually low; top edge = unusually high.",
+        "ATR": "How much price normally moves per candle. The app uses it to place the Stop Loss a safe distance away.",
+        "Entry": "The price you buy or sell at.",
+        "Stop Loss (SL)": "The price where MT5 closes your trade automatically to stop a loss getting bigger. Always set it.",
+        "Take Profit (TP)": "The price where MT5 closes your trade automatically to lock in profit.",
+        "R:R (Reward : Risk) 1:2": "For every $1 you risk, you aim to make $2. With 1:2, winning just over 1 in 3 trades breaks even.",
+        "R (in the Backtest)": "Result measured in 'risk units'. −1R = you lost what you risked. +2R = you won twice what you risked.",
+        "Lot / lot size": "How big your trade is. 0.01 is the smallest (a 'micro lot'). The calculator picks it so a loss is only your chosen % of the account.",
+        "Pip": "A small standard price step: 0.0001 on EUR/USD and GBP/USD, 0.01 on USD/JPY, 0.10 on Gold, $1 on Bitcoin here.",
+        "Risk per trade %": "How much of your account you're willing to lose if the Stop Loss is hit. 1% is a common beginner choice.",
+        "Spread": "The small fee hidden in the gap between buy and sell prices. It gets very wide at rollover (4:30–6:30 AM Manila).",
+        "Rollover": "The daily reset at your broker. Spreads jump and overnight fees (swaps) are charged. Avoid opening trades then.",
+        "Sessions (Tokyo, London, New York)": "When big markets are open. London + New York overlap (about 9 PM–1 AM Manila in winter) is the busiest time.",
+        "Fear & Greed Index": "A 0–100 mood meter for crypto. Low = people are scared; high = people are greedy.",
+        "AI Risk Flag": "Gemini reads the latest headlines. NORMAL = calm; CAUTION = big news or volatility; TREND SHIFT = the market's direction may be changing.",
+        "Profit factor": "Money won ÷ money lost in the backtest. Above 1 = profitable; above 1.5 = good.",
+        "Drawdown": "The biggest drop from a high point in the backtest. It tells you how bad a losing streak can feel.",
+    }
+    for term, meaning in terms.items():
+        with st.expander(term):
+            st.write(meaning)
+
+    st.markdown("#### 🛡️ Safety rules for beginners")
+    st.markdown(
+        "- Use your **Vantage demo account** until your Journal shows a winning record over **at least 30 trades**.\n"
+        "- Risk **1% or less** per trade. Never move your Stop Loss further away.\n"
+        "- Skip trades during rollover, right before big news (CPI, NFP, FOMC), and when the lot calculator says SKIP.\n"
+        "- The app is read-only. It will **never** ask for your MT5 password or broker login: if anything does, it's a scam.\n"
+        "- This is an **educational tool, not financial advice**. Signals use free Yahoo data that can be delayed."
+    )

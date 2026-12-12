@@ -10,6 +10,19 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 
 ---
 
+## 👋 New here? Read this first
+
+* **What it is:** a website that watches Gold, EUR/USD, USD/JPY, GBP/USD and Bitcoin for you, plus a
+  Telegram bot that messages you when one of them reaches a spot its rules like.
+* **What it isn't:** it can't trade for you, it can't see your MT5 account, and it can't guarantee
+  profits. You always decide and you place the trade yourself in MT5.
+* **Your daily routine:** wait for a Telegram alert → open the app's **📡 Terminal** tab → check the
+  lot size → type the ticket into MT5 **demo** → log it in **📓 Journal** → mark WIN/LOSS when it closes.
+* **Inside the app**, the **📘 Start Here** tab explains every tab, every word (RSI, pip, lot, R:R…)
+  and gives a step-by-step checklist for each alert.
+
+---
+
 ## What's in the box
 
 | File | What it does |
@@ -18,6 +31,7 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 | `market_engine.py` | yfinance data (15m, 1h, 4h, 1d), EMA 50/200, RSI 14, Bollinger 20/2, ATR 14, trend confluence, BUY/SELL zone rules, SL/TP and lot-size math |
 | `sentiment_engine.py` | Manila session clock and rollover warning, RSS headlines, Crypto Fear & Greed, optional Gemini AI brief and risk flag |
 | `backtest_engine.py` | Replays the BUY/SELL rules over past candles (60 days on 15m, 2 years on 1h/4h, 10 years on 1d) and reports win rate, total R, profit factor and drawdown |
+| `guide.py` | The plain-language **Start Here** tab (glossary, alert checklist, safety rules) |
 | `monitor.py` | Standalone Telegram alert worker for GitHub Actions |
 | `requirements.txt` | Pinned dependencies |
 | `.github/workflows/monitor.yml` | Runs `monitor.py` every 15 minutes, 24/7, for free |
