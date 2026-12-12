@@ -781,12 +781,12 @@ with tab_journal:
         q4.metric("Total result", f"{s_['total_r']:+.2f} R", f"${s_['total_r'] * risk_usd_b:+,.2f} at your risk",
                   delta_color="normal" if s_["total_r"] >= 0 else "inverse")
 
-        if s_["taken"]:
+        if s_.get("taken"):
             st.caption(f"**Trades you tapped ✅ I took it on:** {s_['taken']} finished · "
                        f"{s_['taken_wins']}W / {s_['taken_losses']}L · "
                        f"win rate {s_['taken_win_rate'] if s_['taken_win_rate'] is not None else '—'}% · "
                        f"{s_['taken_total_r']:+.2f} R")
-        if s_["breakevens"]:
+        if s_.get("breakevens"):
             st.caption(f"🔒 {s_['breakevens']} alert(s) ended at breakeven (about $0) after the stop was moved.")
 
         def _rows(items, closed=False):

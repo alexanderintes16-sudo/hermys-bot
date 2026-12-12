@@ -34,6 +34,7 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 | `guide.py` | The plain-language **Start Here** tab (glossary, alert checklist, safety rules) |
 | `tracker.py` | Auto-tracker: follows every sent alert to WIN / LOSS and keeps the bot's scorecard |
 | `monitor.py` | Standalone Telegram alert worker for GitHub Actions |
+| `mt5/HermysAutoTrader.mq5` | Optional MT5 robot (Windows MT5 / VPS) that places the bot's alerts on your **demo** account. Setup: [mt5/README.md](mt5/README.md) |
 | `requirements.txt` | Pinned dependencies |
 | `.github/workflows/monitor.yml` | Runs `monitor.py` every 15 minutes, 24/7, for free |
 | `.streamlit/config.toml` | Dark theme |
