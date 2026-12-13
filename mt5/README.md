@@ -61,6 +61,16 @@ sleeps or is closed, the robot stops and misses alerts (they still arrive on Tel
 
 Leave MT5 open. If the PC sleeps or MT5 closes, the robot stops (alerts still arrive on Telegram).
 
+## Safety locks (Inputs tab)
+They only stop **new** trades; trades already open keep their Stop Loss and Take Profit.
+* `MaxDailyLossPct` = 6: no new trades for the rest of the day once the robot is down 6% today.
+* `StopBelowEquity` = 0 (off): set e.g. `70` on a $100 account and the robot stops for good if
+  equity falls below $70, so the account can never be wiped out by the robot.
+* `PauseAfterLosses` = 3 / `PauseHours` = 24: after 3 losses in a row it rests for a day.
+* `MaxSpreadR` = 0.15: skips a trade when the spread is unusually wide (rollover, news).
+* `RiskPercent` + `MaxLot`: a trade is only opened if 0.01 lot fits inside your risk. With a small
+  balance, gold is usually skipped. That is the robot protecting you, not a bug.
+
 ## Good to know
 * It only trades alerts the bot actually sends (your `ALERT_SYMBOLS`, timeframes and filters).
 * Each alert is traded once. Old alerts (> 30 min) are skipped, and for FX it skips if price has

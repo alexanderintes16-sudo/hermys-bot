@@ -41,6 +41,12 @@ input double BreakevenAtR      = 1.0;
 input double PartialClosePct   = 50;      // % of the trade closed at +BreakevenAtR (0 = off). Backtest: more trades end in profit
 input double MaxEntryDriftR    = 0.5;     // skip FX if price moved > this x SL from alert entry (not used for gold)
 input bool   AllowRealAccount  = false;   // keep false: demo only
+// ---- Safety locks (stop OPENING new trades; open trades keep their SL/TP) ----
+input double MaxDailyLossPct   = 6.0;     // no new trades today once today's robot loss reaches this % of balance
+input double StopBelowEquity   = 0;       // e.g. 70 on a $100 account: robot stops for good below this equity (0 = off)
+input int    PauseAfterLosses  = 3;       // this many robot losses in a row -> pause new trades for PauseHours
+input int    PauseHours        = 24;
+input double MaxSpreadR        = 0.15;    // skip if the spread is more than this x the Stop Loss distance
 input int    PollSeconds       = 60;
 input long   MagicNumber       = 26121201;
 
@@ -247,6 +253,56 @@ void Poll()
 }
 
 //+------------------------------------------------------------------+
+//| Safety locks                                                      |
+//+------------------------------------------------------------------+
+bool TradingAllowed(string &why)
+{
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(StopBelowEquity > 0 && equity < StopBelowEquity)
+   { why = "equity " + DoubleToString(equity, 2) + " is below your StopBelowEquity floor"; return false; }
+
+   // Robot results today (closed deals) + its open trades' floating P/L
+   datetime now = TimeCurrent();
+   MqlDateTime t; TimeToStruct(now, t); t.hour = 0; t.min = 0; t.sec = 0;
+   datetime dayStart = StructToTime(t);
+   double today = 0, closedToday = 0;
+   if(HistorySelect(dayStart, now))
+      for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+      {
+         ulong d = HistoryDealGetTicket(i);
+         if(HistoryDealGetInteger(d, DEAL_MAGIC) != MagicNumber) continue;
+         closedToday += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) +
+                        HistoryDealGetDouble(d, DEAL_COMMISSION);
+      }
+   today = closedToday;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+      if(PositionGetTicket(i) > 0 && PositionGetInteger(POSITION_MAGIC) == MagicNumber)
+         today += PositionGetDouble(POSITION_PROFIT);
+   double startBal = AccountInfoDouble(ACCOUNT_BALANCE) - closedToday;   // balance at the start of today
+   if(MaxDailyLossPct > 0 && today < 0 && -today >= startBal * MaxDailyLossPct / 100.0)
+   { why = "today's robot loss already reached " + DoubleToString(MaxDailyLossPct, 1) + "% (daily limit)"; return false; }
+
+   // Losing streak pause
+   if(PauseAfterLosses > 0 && HistorySelect(now - 30 * 86400, now))
+   {
+      int streak = 0; datetime lastLoss = 0;
+      for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+      {
+         ulong d = HistoryDealGetTicket(i);
+         if(HistoryDealGetInteger(d, DEAL_MAGIC) != MagicNumber) continue;
+         if(HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
+         double pl = HistoryDealGetDouble(d, DEAL_PROFIT);
+         if(pl < 0) { streak++; if(lastLoss == 0) lastLoss = (datetime)HistoryDealGetInteger(d, DEAL_TIME); }
+         else if(pl > 0) break;
+      }
+      if(streak >= PauseAfterLosses && now - lastLoss < PauseHours * 3600)
+      { why = IntegerToString(streak) + " losses in a row, pausing until " +
+              TimeToString(lastLoss + PauseHours * 3600, TIME_DATE | TIME_MINUTES) + " (server time)"; return false; }
+   }
+   return true;
+}
+
+//+------------------------------------------------------------------+
 void HandleAlert(const string obj)
 {
    string id = JsonStr(obj, "id");
@@ -261,6 +317,8 @@ void HandleAlert(const string obj)
       Skip(id, "the alert is " + IntegerToString(ageMin) + " min old");
       return;
    }
+   string why = "";
+   if(!TradingAllowed(why)) { GlobalVariableSet(DoneKey(id), 0); Skip(id, why); return; }
    if(RobotPositions() >= MaxOpenTrades) { GlobalVariableSet(DoneKey(id), 0); Skip(id, "you already have " + IntegerToString(MaxOpenTrades) + " robot trades open"); return; }
 
    string base = JsonStr(obj, "symbol");
@@ -285,6 +343,9 @@ void HandleAlert(const string obj)
       Skip(id, "price already moved too far from the alert entry");
       return;
    }
+
+   if(MaxSpreadR > 0 && (tk.ask - tk.bid) > MaxSpreadR * slDist)
+   { GlobalVariableSet(DoneKey(id), 0); Skip(id, "the spread is too wide right now"); return; }
 
    int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
    double sl = NormalizeDouble(buy ? price - slDist : price + slDist, digits);
