@@ -101,11 +101,17 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
                  rr: float = me.MIN_RR, max_hold_bars: Optional[int] = None,
                  spread_pips: float = 0.0, min_grade: Optional[str] = None,
                  strict_htf: bool = False, sessions_only: bool = False,
-                 breakeven_r: Optional[float] = None) -> BacktestResult:
+                 breakeven_r: Optional[float] = None, sl_atr_mult: Optional[float] = None,
+                 partial_r: Optional[float] = None, trail_atr: Optional[float] = None,
+                 rr_floor: bool = True) -> BacktestResult:
     """Replay the signal rules. Optional filters mirror the live bot settings:
     min_grade ("A"/"B"), strict_htf (bigger trends must agree, not just be neutral),
-    sessions_only (London/New York hours), breakeven_r (move SL to entry at +N R)."""
-    rr = max(rr, me.MIN_RR)
+    sessions_only (London/New York hours), breakeven_r (move SL to entry at +N R).
+    Exit experiments: sl_atr_mult (stop distance in ATR), partial_r (close half at +N R,
+    then stop to entry), trail_atr (once breakeven/partial triggers, trail the stop this
+    many ATR behind the best price). rr_floor=False allows testing R:R below 1:2."""
+    rr = max(rr, me.MIN_RR) if rr_floor else rr
+    sl_mult = sl_atr_mult or me.SL_ATR_MULT
     max_hold = max_hold_bars or DEFAULT_MAX_HOLD[timeframe]
     spec = me.SYMBOLS[symbol]
     spread = spread_pips * spec["pip_size"]
@@ -162,7 +168,7 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
             continue
         direction = "BUY" if buy_arr[i] else "SELL"
         entry = o_cl[i]
-        sl_d = me.SL_ATR_MULT * atr[i]
+        sl_d = sl_mult * atr[i]
         tp_d = sl_d * rr
         if not np.isfinite(sl_d) or sl_d <= 0:
             i += 1
@@ -176,21 +182,44 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
         be_trigger = None
         if breakeven_r:
             be_trigger = entry + breakeven_r * sl_d if direction == "BUY" else entry - breakeven_r * sl_d
+        part_trigger = None
+        if partial_r:
+            part_trigger = entry + partial_r * sl_d if direction == "BUY" else entry - partial_r * sl_d
+        banked, size = 0.0, 1.0          # R already locked in by a partial close, open fraction
+        best = entry
         for j in range(i + 1, last + 1):
             if direction == "BUY":
                 hit_sl, hit_tp = o_lo[j] <= stop, o_hi[j] >= tp
             else:
                 hit_sl, hit_tp = o_hi[j] >= stop, o_lo[j] <= tp
             if hit_sl:                     # SL first if both touched (conservative)
-                outcome, exit_price = ("BREAKEVEN", entry) if be_active else ("LOSS", sl)
+                exit_price = stop
+                locked = (stop - entry) if direction == "BUY" else (entry - stop)
+                if not be_active:
+                    outcome, exit_price = "LOSS", sl
+                elif locked > 1e-12 or banked > 0:
+                    outcome = "TRAILED" if locked > 1e-12 else "PARTIAL"
+                else:
+                    outcome = "BREAKEVEN"
                 break
             if hit_tp:
                 outcome, exit_price = "WIN", tp
                 break
+            # Management below takes effect from the NEXT candle (no same-candle optimism)
+            best = max(best, o_hi[j]) if direction == "BUY" else min(best, o_lo[j])
+            if part_trigger is not None and size == 1.0:
+                if (o_hi[j] >= part_trigger) if direction == "BUY" else (o_lo[j] <= part_trigger):
+                    banked, size = 0.5 * partial_r, 0.5
+                    be_active, stop = True, entry
             if be_trigger is not None and not be_active:
                 reached = o_hi[j] >= be_trigger if direction == "BUY" else o_lo[j] <= be_trigger
-                if reached:                # takes effect from the NEXT candle
+                if reached:
                     be_active, stop = True, entry
+            if trail_atr and be_active and np.isfinite(atr[j]):
+                if direction == "BUY":
+                    stop = max(stop, best - trail_atr * atr[j])
+                else:
+                    stop = min(stop, best + trail_atr * atr[j])
         else:
             if last == n - 1 and last - i < max_hold:
                 outcome, exit_price = "STILL OPEN", o_cl[last]
@@ -198,7 +227,7 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
                 outcome, exit_price = "TIMEOUT", o_cl[last]
             j = last
         move = (exit_price - entry) if direction == "BUY" else (entry - exit_price)
-        r = (move - spread) / sl_d
+        r = banked + size * move / sl_d - spread / sl_d
         trades.append({
             "Opened (UTC)": idx[i], "Closed (UTC)": idx[j], "Direction": direction,
             "Entry": round(entry, spec["digits"]), "Stop Loss": round(sl, spec["digits"]),

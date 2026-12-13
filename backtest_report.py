@@ -18,6 +18,19 @@ import pandas as pd
 import backtest_engine as bt
 import market_engine as me
 
+TP_CONFIGS = {
+    "A Now: 1:2 + breakeven 1R": {"breakeven_r": 1.0},
+    "B 1:1.5 + breakeven 1R": {"rr": 1.5, "rr_floor": False, "breakeven_r": 1.0},
+    "C 1:3 + breakeven 1R": {"rr": 3.0, "breakeven_r": 1.0},
+    "D 1:2 + breakeven 0.5R": {"breakeven_r": 0.5},
+    "E 1:2 + BE, SL 1.0 ATR": {"breakeven_r": 1.0, "sl_atr_mult": 1.0},
+    "F 1:2 + BE, SL 2.0 ATR": {"breakeven_r": 1.0, "sl_atr_mult": 2.0},
+    "G Half at 1R, rest 1:2": {"partial_r": 1.0},
+    "H Half at 1R, rest 1:3": {"rr": 3.0, "partial_r": 1.0},
+    "I BE 1R + trail 1.5 ATR, TP 1:4": {"rr": 4.0, "breakeven_r": 1.0, "trail_atr": 1.5},
+    "J Half at 1R + trail 2 ATR, TP 1:5": {"rr": 5.0, "partial_r": 1.0, "trail_atr": 2.0},
+}
+
 CONFIGS = {
     "1 Baseline (old rules)": {},
     "2 Strict bigger trend": {"strict_htf": True},
@@ -30,7 +43,8 @@ CONFIGS = {
 }
 
 
-def run(symbols, tfs, rr=2.0):
+def run(symbols, tfs, rr=2.0, configs=None):
+    configs = configs or CONFIGS
     rows = []
     for tf in tfs:
         for sym in symbols:
@@ -39,11 +53,13 @@ def run(symbols, tfs, rr=2.0):
             if not {tf, *me.higher_timeframes_for(tf)}.issubset(frames):
                 print(f"skip {sym} {tf}: {errs}")
                 continue
-            for name, cfg in CONFIGS.items():
-                r = bt.run_backtest(sym, tf, frames, rr=rr, spread_pips=bt.DEFAULT_SPREAD_PIPS[sym], **cfg)
+            for name, cfg in configs.items():
+                cfg = {"rr": rr, **cfg}
+                r = bt.run_backtest(sym, tf, frames, spread_pips=bt.DEFAULT_SPREAD_PIPS[sym], **cfg)
                 s = r.stats
                 rows.append({"tf": tf, "symbol": sym, "config": name, "trades": s["trades"],
                              "wins": s["wins"], "losses": s["losses"], "be": s.get("breakevens", 0),
+                             "in_profit": int((r.trades["R"] > 0).sum()) if not r.trades.empty else 0,
                              "total_r": round(s["total_r"], 2), "max_dd_r": round(s["max_dd_r"], 2)})
     return pd.DataFrame(rows)
 
@@ -64,7 +80,9 @@ def summarize(df: pd.DataFrame, symbols) -> str:
         g = g[g["symbol"].isin(symbols)]
         agg = g.groupby("config").agg(trades=("trades", "sum"), wins=("wins", "sum"),
                                       losses=("losses", "sum"), be=("be", "sum"),
-                                      total_r=("total_r", "sum")).reset_index()
+                                      in_profit=("in_profit", "sum"), total_r=("total_r", "sum"),
+                                      worst_dd=("max_dd_r", "max")).reset_index()
+        agg["profit_%"] = (agg["in_profit"] / agg["trades"].where(lambda x: x > 0) * 100).round(1)
         agg["win_rate_%"] = (agg["wins"] / (agg["wins"] + agg["losses"]).where(lambda x: x > 0) * 100).round(1)
         agg["avg_r"] = (agg["total_r"] / agg["trades"].where(lambda x: x > 0)).round(3)
         out.append(f"\n### {tf} · {', '.join(symbols)} combined\n")
@@ -84,10 +102,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tf", default="1h,4h")
     ap.add_argument("--symbols", default=",".join(me.SYMBOLS))
+    ap.add_argument("--exits", action="store_true", help="compare take-profit / exit ideas instead of filters")
     a = ap.parse_args()
     syms = [s.strip() for s in a.symbols.split(",") if s.strip()]
-    df = run(syms, [t.strip() for t in a.tf.split(",")])
-    text = "## Filter comparison (R = risk units; 1:2 needs > 33.3% wins)\n"
+    df = run(syms, [t.strip() for t in a.tf.split(",")], configs=TP_CONFIGS if a.exits else CONFIGS)
+    text = ("## Exit comparison (profit_% = trades that closed above 0R)\n" if a.exits
+            else "## Filter comparison (R = risk units; 1:2 needs > 33.3% wins)\n")
     text += summarize(df, syms)
     best = [s for s in ("XAUUSD", "EURUSD", "GBPUSD") if s in syms]
     if best and len(best) < len(syms):
