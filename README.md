@@ -80,6 +80,11 @@ wider 2.0 ATR stop (+75R). A bigger target did not earn more, so the bot keeps 1
 **close half at +1R** (`PARTIAL_CLOSE`, on by default): about the same profit, with far more trades
 ending green and a smoother ride.
 
+**More-trades test (1h, close half at +1R):** looser entry rules give more trades but less profit
+(RSI 40/60: 2.2 trades/day, +59R; RSI 45/55: 2.7/day, +4R; today's rules: 1.45/day, +120R), and 15m
+lost money in every version. The one change that added both trades and profit was adding USDJPY
+back (+24R), so it is now on by default. Bitcoin stays off (−8R).
+
 4h was roughly flat (old rules +1R on these three) and 15m lost money (60 days only), so the bot now
 alerts on **1h only**, best 3 symbols, with breakeven alerts on. The grade, strict and session
 filters are left **off by default** because they cut trades without adding profit. No setting wins
@@ -196,13 +201,14 @@ Alert filters (all optional, same Variables tab):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ALERT_SYMBOLS` | `XAUUSD,EURUSD,GBPUSD` | Which markets send alerts (add `USDJPY,BTCUSD` for all 5) |
+| `ALERT_SYMBOLS` | `XAUUSD,EURUSD,GBPUSD,USDJPY` | Which markets send alerts (BTCUSD lost money in tests) |
 | `ALERT_TIMEFRAMES` | `1h` | `1h`, `4h` or `1h,4h` |
 | `MIN_GRADE` | `C` | `A` or `B` sends only signals with that grade or better |
 | `STRICT_TREND` | `false` | `true`: 4h and 1d must both point the trade's way |
 | `SESSIONS_ONLY` | `false` | `true`: only alert during London/New York hours |
 | `BREAKEVEN_ALERT` | `true` | `false` turns off the 🔒 move-to-breakeven message |
 | `PARTIAL_CLOSE` | `true` | At +1R the 🔒 message also says to close half the trade |
+| `NEWS_GUARD` | `true` | Holds alerts when the AI news check says CAUTION, at rollover, or when high-impact news is under 60 min away |
 | `MT5_ROBOT` | `false` | `true` adds a 🤖 *Place on MT5* button (needs the robot in [mt5/README.md](mt5/README.md)) |
 
 These are **Variables**, not Secrets, because they're not private.

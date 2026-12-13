@@ -75,6 +75,7 @@ jobs:
           BREAKEVEN_ALERT: ${{ vars.BREAKEVEN_ALERT }}
           MT5_ROBOT: ${{ vars.MT5_ROBOT }}
           PARTIAL_CLOSE: ${{ vars.PARTIAL_CLOSE }}
+          NEWS_GUARD: ${{ vars.NEWS_GUARD }}
           ALERT_STATE_FILE: state/alert_state.json
         run: python monitor.py ${{ inputs.test_telegram && '--test-telegram' || '' }}
 

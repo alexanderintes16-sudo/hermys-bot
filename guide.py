@@ -74,12 +74,13 @@ def render_guide() -> None:
     st.markdown(
         "In GitHub: your repo → **Settings → Secrets and variables → Actions → Variables** tab → *New repository variable*.\n\n"
         "| Name | Default | Example |\n|---|---|---|\n"
-        "| `ALERT_SYMBOLS` | XAUUSD,EURUSD,GBPUSD | add `,USDJPY,BTCUSD` for all 5 |\n"
+        "| `ALERT_SYMBOLS` | XAUUSD,EURUSD,GBPUSD,USDJPY | `XAUUSD` = gold only |\n"
         "| `ALERT_TIMEFRAMES` | 1h | `1h,4h` |\n"
         "| `MIN_GRADE` | C (send all) | `A` = only the top grade |\n"
         "| `STRICT_TREND` | false | `true` = fewer, slightly cleaner alerts |\n"
         "| `SESSIONS_ONLY` | false | `true` = only London/New York hours |\n"
         "| `BREAKEVEN_ALERT` | true | `false` turns the 🔒 message off |\n"
+        "| `NEWS_GUARD` | true | holds alerts during big news, AI CAUTION and rollover |\n"
         "| `MT5_ROBOT` | false | `true` adds a 🤖 Place on MT5 button (needs the MT5 robot on a Windows PC/VPS) |"
     )
 

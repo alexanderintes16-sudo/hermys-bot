@@ -1,7 +1,7 @@
 """
 monitor.py - 24/7 Telegram alert worker (GitHub Actions friendly)
 =================================================================
-Scans the markets and timeframes chosen in settings() (default: XAUUSD, EURUSD, GBPUSD on 1h).
+Scans the markets and timeframes chosen in settings() (default: XAUUSD, EURUSD, GBPUSD, USDJPY on 1h).
 When a HIGH-PROBABILITY BUY or SELL zone triggers, and the same
 symbol/timeframe/direction was not alerted in the last 4 hours, it sends a
 Telegram message with Entry, SL, TP, the Manila session note and the AI news
@@ -53,7 +53,7 @@ DEDUPE_WINDOW = timedelta(hours=4)
 STATE_RETENTION = timedelta(days=2)
 DEFAULT_STATE_FILE = "state/alert_state.json"
 # Defaults for the alert filters (override with GitHub repository Variables).
-DEFAULT_ALERT_SYMBOLS = ("XAUUSD", "EURUSD", "GBPUSD")
+DEFAULT_ALERT_SYMBOLS = ("XAUUSD", "EURUSD", "GBPUSD", "USDJPY")  # USDJPY added after the half-close test (+24R)
 # Defaults picked from the real-data backtest (Dec 2026): 1h + breakeven on the
 # best 3 symbols did best; grade/strict/session filters cut trades but did not add profit.
 DEFAULT_ALERT_TIMEFRAMES = ("1h",)
@@ -194,6 +194,7 @@ def settings() -> dict:
         "sessions_only": _env_bool("SESSIONS_ONLY", DEFAULT_SESSIONS_ONLY),
         "breakeven": _env_bool("BREAKEVEN_ALERT", True),
         "partial": _env_bool("PARTIAL_CLOSE", True),
+        "news_guard": _env_bool("NEWS_GUARD", True),
         "robot": _env_bool("MT5_ROBOT", False),
     }
 
@@ -458,7 +459,7 @@ def main() -> int:
     cfg = settings()
     print(f"[settings] symbols {','.join(cfg['symbols'])} | timeframes {','.join(cfg['timeframes'])} | min grade {cfg['min_grade']} | "
           f"strict trend {cfg['strict_trend']} | London/NY only {cfg['sessions_only']} | "
-          f"breakeven alerts {cfg['breakeven']} | close half {cfg['partial']} | MT5 robot button {cfg['robot']}")
+          f"breakeven alerts {cfg['breakeven']} | news guard {cfg['news_guard']} | close half {cfg['partial']} | MT5 robot button {cfg['robot']}")
     if not dry_run:
         try:
             n = process_button_presses(book, token, chat_id)
@@ -528,8 +529,21 @@ def main() -> int:
             risk_flag, ai_brief = "NOT EVALUATED (news error)", None
         if session["rollover_warning"]:
             risk_flag += " · ROLLOVER: spreads wide"
-        for sig in pending:
+        hold_all = None
+        if cfg["news_guard"] and "CAUTION" in risk_flag.upper():
+            hold_all = "AI news check says CAUTION (big news / high volatility)"
+        elif cfg["news_guard"] and session["rollover_warning"]:
+            hold_all = "rollover hour, spreads are wide"
+        if hold_all:
+            print(f"[news guard] holding {len(pending)} alert(s): {hold_all}")
+            summary.append(f"\n**News guard:** held {len(pending)} alert(s): {hold_all}")
+            pending = []
+        for sig in list(pending):
             nxt = se.news_pause_status(sig.symbol, calendar, now)["next"]
+            if cfg["news_guard"] and nxt and nxt["time_utc"] - now < timedelta(minutes=60):
+                print(f"[news guard] {sig.symbol}: {nxt['currency']} {nxt['title']} within 60 min, not sent")
+                summary.append(f"\n**News guard:** {sig.symbol} held, {nxt['currency']} {nxt['title']} within 60 min")
+                continue
             text = format_alert(sig, session, risk_flag, ai_brief,
                                 se.describe_event(nxt, now) if nxt else None)
             if dry_run:
