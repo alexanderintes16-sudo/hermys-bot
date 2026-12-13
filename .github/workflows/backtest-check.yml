@@ -1,0 +1,20 @@
+# Temporary: real-data test of bigger size when the market flow agrees. Safe to delete with its branch.
+name: Backtest size check
+on:
+  push:
+    branches: ["claude/backtest-check"]
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          grep -viE '^(streamlit|plotly)([=<> ]|$)' requirements.txt > /tmp/r.txt
+          pip install -q -r /tmp/r.txt
+      - run: python backtest_report.py --tf 1h --size --symbols XAUUSD,EURUSD,GBPUSD,USDJPY

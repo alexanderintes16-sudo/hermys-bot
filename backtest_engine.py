@@ -103,7 +103,7 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
                  strict_htf: bool = False, sessions_only: bool = False,
                  breakeven_r: Optional[float] = None, sl_atr_mult: Optional[float] = None,
                  partial_r: Optional[float] = None, trail_atr: Optional[float] = None,
-                 rr_floor: bool = True) -> BacktestResult:
+                 rr_floor: bool = True, trend_boost: float = 1.0) -> BacktestResult:
     """Replay the signal rules. Optional filters mirror the live bot settings:
     min_grade ("A"/"B"), strict_htf (bigger trends must agree, not just be neutral),
     sessions_only (London/New York hours), breakeven_r (move SL to entry at +N R).
@@ -154,6 +154,8 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
         buy_sig &= buy_score >= need
         sell_sig &= sell_score >= need
     b_score, s_score = buy_score.to_numpy(), sell_score.to_numpy()
+    bull_all = (htf_df == "BULLISH").all(axis=1).to_numpy()
+    bear_all = (htf_df == "BEARISH").all(axis=1).to_numpy()
 
     o_hi, o_lo, o_cl, atr = (df["High"].to_numpy(), df["Low"].to_numpy(),
                              df["Close"].to_numpy(), df["ATR"].to_numpy())
@@ -228,6 +230,9 @@ def run_backtest(symbol: str, timeframe: str, frames: Dict[str, pd.DataFrame],
             j = last
         move = (exit_price - entry) if direction == "BUY" else (entry - exit_price)
         r = banked + size * move / sl_d - spread / sl_d
+        # "Market flow" sizing: risk trend_boost x normal when every bigger trend agrees
+        aligned = bull_all[i] if direction == "BUY" else bear_all[i]
+        r *= trend_boost if aligned else 1.0
         trades.append({
             "Opened (UTC)": idx[i], "Closed (UTC)": idx[j], "Direction": direction,
             "Entry": round(entry, spec["digits"]), "Stop Loss": round(sl, spec["digits"]),

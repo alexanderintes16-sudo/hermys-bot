@@ -42,6 +42,14 @@ MORE_CONFIGS = {
     "P6 RSI 40/60, London/NY only": {"partial_r": 1.0, "_rsi": (40, 60), "sessions_only": True},
 }
 
+# Bigger size when the market flow (4h + 1d trend) agrees. R is in units of NORMAL risk.
+SIZE_CONFIGS = {
+    "S0 Now: same size always": {"partial_r": 1.0},
+    "S1 1.5x size when trends agree": {"partial_r": 1.0, "trend_boost": 1.5},
+    "S2 2x size when trends agree": {"partial_r": 1.0, "trend_boost": 2.0},
+    "S3 Only trends-agree trades": {"partial_r": 1.0, "strict_htf": True},
+}
+
 CONFIGS = {
     "1 Baseline (old rules)": {},
     "2 Strict bigger trend": {"strict_htf": True},
@@ -126,10 +134,11 @@ def main():
     ap.add_argument("--symbols", default=",".join(me.SYMBOLS))
     ap.add_argument("--exits", action="store_true", help="compare take-profit / exit ideas instead of filters")
     ap.add_argument("--more", action="store_true", help="compare looser entry rules (more trades)")
+    ap.add_argument("--size", action="store_true", help="compare bigger size when bigger trends agree")
     a = ap.parse_args()
     syms = [s.strip() for s in a.symbols.split(",") if s.strip()]
-    df = run(syms, [t.strip() for t in a.tf.split(",")], configs=MORE_CONFIGS if a.more else TP_CONFIGS if a.exits else CONFIGS)
-    text = "## More-trades comparison (all close half at +1R)\n" if a.more else ("## Exit comparison (profit_% = trades that closed above 0R)\n" if a.exits
+    df = run(syms, [t.strip() for t in a.tf.split(",")], configs=SIZE_CONFIGS if a.size else MORE_CONFIGS if a.more else TP_CONFIGS if a.exits else CONFIGS)
+    text = "## Size-by-market-flow comparison (R in normal-risk units)\n" if a.size else "## More-trades comparison (all close half at +1R)\n" if a.more else ("## Exit comparison (profit_% = trades that closed above 0R)\n" if a.exits
             else "## Filter comparison (R = risk units; 1:2 needs > 33.3% wins)\n")
     text += summarize(df, syms)
     best = [s for s in ("XAUUSD", "EURUSD", "GBPUSD") if s in syms]
