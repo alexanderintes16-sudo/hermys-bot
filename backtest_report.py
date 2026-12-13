@@ -31,6 +31,17 @@ TP_CONFIGS = {
     "J Half at 1R + trail 2 ATR, TP 1:5": {"rr": 5.0, "partial_r": 1.0, "trail_atr": 2.0},
 }
 
+# "More trades" experiments: looser entry rules, all with close-half-at-1R.
+MORE_CONFIGS = {
+    "P0 Now (RSI 35/65, band 0.2)": {"partial_r": 1.0},
+    "P1 RSI 40/60": {"partial_r": 1.0, "_rsi": (40, 60)},
+    "P2 RSI 45/55": {"partial_r": 1.0, "_rsi": (45, 55)},
+    "P3 band 0.5 ATR": {"partial_r": 1.0, "_tol": 0.5},
+    "P4 RSI 40/60 + band 0.5": {"partial_r": 1.0, "_rsi": (40, 60), "_tol": 0.5},
+    "P5 Now, London/NY only": {"partial_r": 1.0, "sessions_only": True},
+    "P6 RSI 40/60, London/NY only": {"partial_r": 1.0, "_rsi": (40, 60), "sessions_only": True},
+}
+
 CONFIGS = {
     "1 Baseline (old rules)": {},
     "2 Strict bigger trend": {"strict_htf": True},
@@ -55,12 +66,21 @@ def run(symbols, tfs, rr=2.0, configs=None):
                 continue
             for name, cfg in configs.items():
                 cfg = {"rr": rr, **cfg}
-                r = bt.run_backtest(sym, tf, frames, spread_pips=bt.DEFAULT_SPREAD_PIPS[sym], **cfg)
+                rsi = cfg.pop("_rsi", (35.0, 65.0))
+                tol = cfg.pop("_tol", 0.20)
+                saved = (me.RSI_BUY_MAX, me.RSI_SELL_MIN, me.BAND_TOLERANCE_ATR)
+                me.RSI_BUY_MAX, me.RSI_SELL_MIN, me.BAND_TOLERANCE_ATR = rsi[0], rsi[1], tol
+                try:
+                    r = bt.run_backtest(sym, tf, frames, spread_pips=bt.DEFAULT_SPREAD_PIPS[sym], **cfg)
+                finally:
+                    me.RSI_BUY_MAX, me.RSI_SELL_MIN, me.BAND_TOLERANCE_ATR = saved
+                days = max(1.0, (r.last_bar - r.first_bar).total_seconds() / 86400) if r.first_bar is not None else 1.0
                 s = r.stats
                 rows.append({"tf": tf, "symbol": sym, "config": name, "trades": s["trades"],
                              "wins": s["wins"], "losses": s["losses"], "be": s.get("breakevens", 0),
                              "in_profit": int((r.trades["R"] > 0).sum()) if not r.trades.empty else 0,
-                             "total_r": round(s["total_r"], 2), "max_dd_r": round(s["max_dd_r"], 2)})
+                             "total_r": round(s["total_r"], 2), "max_dd_r": round(s["max_dd_r"], 2),
+                             "days": days})
     return pd.DataFrame(rows)
 
 
@@ -81,7 +101,9 @@ def summarize(df: pd.DataFrame, symbols) -> str:
         agg = g.groupby("config").agg(trades=("trades", "sum"), wins=("wins", "sum"),
                                       losses=("losses", "sum"), be=("be", "sum"),
                                       in_profit=("in_profit", "sum"), total_r=("total_r", "sum"),
-                                      worst_dd=("max_dd_r", "max")).reset_index()
+                                      worst_dd=("max_dd_r", "max"), days=("days", "max")).reset_index()
+        agg["trades_per_day"] = (agg["trades"] / agg["days"] * 7 / 5).round(2)   # per weekday
+        agg = agg.drop(columns=["days"])
         agg["profit_%"] = (agg["in_profit"] / agg["trades"].where(lambda x: x > 0) * 100).round(1)
         agg["win_rate_%"] = (agg["wins"] / (agg["wins"] + agg["losses"]).where(lambda x: x > 0) * 100).round(1)
         agg["avg_r"] = (agg["total_r"] / agg["trades"].where(lambda x: x > 0)).round(3)
@@ -103,10 +125,11 @@ def main():
     ap.add_argument("--tf", default="1h,4h")
     ap.add_argument("--symbols", default=",".join(me.SYMBOLS))
     ap.add_argument("--exits", action="store_true", help="compare take-profit / exit ideas instead of filters")
+    ap.add_argument("--more", action="store_true", help="compare looser entry rules (more trades)")
     a = ap.parse_args()
     syms = [s.strip() for s in a.symbols.split(",") if s.strip()]
-    df = run(syms, [t.strip() for t in a.tf.split(",")], configs=TP_CONFIGS if a.exits else CONFIGS)
-    text = ("## Exit comparison (profit_% = trades that closed above 0R)\n" if a.exits
+    df = run(syms, [t.strip() for t in a.tf.split(",")], configs=MORE_CONFIGS if a.more else TP_CONFIGS if a.exits else CONFIGS)
+    text = "## More-trades comparison (all close half at +1R)\n" if a.more else ("## Exit comparison (profit_% = trades that closed above 0R)\n" if a.exits
             else "## Filter comparison (R = risk units; 1:2 needs > 33.3% wins)\n")
     text += summarize(df, syms)
     best = [s for s in ("XAUUSD", "EURUSD", "GBPUSD") if s in syms]
