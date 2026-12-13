@@ -9,7 +9,7 @@
 //|    market, with the same SL/TP DISTANCES as the alert, measured  |
 //|    from YOUR MT5 price (so the gold futures proxy doesn't matter)|
 //|  * Lot size = RiskPercent of your balance at the Stop Loss.      |
-//|  * Optional: moves SL to entry once the trade is +1R.            |
+//|  * At +1R: closes half the trade and moves SL to entry.          |
 //|                                                                  |
 //| Safety                                                           |
 //|  * Runs on DEMO accounts only unless AllowRealAccount = true.    |
@@ -38,6 +38,7 @@ input int    MaxAlertAgeMin    = 45;      // ignore alerts older than this
 input int    MaxOpenTrades     = 3;       // max robot trades open at once
 input bool   MoveToBreakeven   = true;    // SL -> entry at +BreakevenAtR
 input double BreakevenAtR      = 1.0;
+input double PartialClosePct   = 50;      // % of the trade closed at +BreakevenAtR (0 = off). Backtest: more trades end in profit
 input double MaxEntryDriftR    = 0.5;     // skip FX if price moved > this x SL from alert entry (not used for gold)
 input bool   AllowRealAccount  = false;   // keep false: demo only
 input int    PollSeconds       = 60;
@@ -356,8 +357,28 @@ void ManageBreakeven()
       bool reached = buy ? (cur - open >= BreakevenAtR * risk) : (open - cur >= BreakevenAtR * risk);
       if(!reached) continue;
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      string note = "";
+      string pcKey = "hermys_pc_" + IntegerToString((long)ticket);
+      if(PartialClosePct > 0 && !GlobalVariableCheck(pcKey))
+      {
+         GlobalVariableSet(pcKey, 1);      // only ever split a trade once
+         double vol  = PositionGetDouble(POSITION_VOLUME);
+         double step = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+         double vmin = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
+         double part = MathFloor(vol * PartialClosePct / 100.0 / step) * step;
+         if(part >= vmin && vol - part >= vmin)
+         {
+            if(trade.PositionClosePartial(ticket, NormalizeDouble(part, 2)))
+               note = StringFormat("closed %.2f lots in profit, ", part);
+            if(!PositionSelectByTicket(ticket)) continue;   // fully closed
+            tp = PositionGetDouble(POSITION_TP);
+         }
+      }
       if(trade.PositionModify(ticket, NormalizeDouble(open, digits), tp))
-         Print(sym, ": Stop Loss moved to breakeven ", DoubleToString(open, digits));
+      {
+         Print(sym, ": ", note, "Stop Loss moved to breakeven ", DoubleToString(open, digits));
+         TgSend("🔒 " + sym + " is +1R: " + note + "Stop Loss moved to your entry " + DoubleToString(open, digits));
+      }
    }
 }
 //+------------------------------------------------------------------+

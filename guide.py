@@ -63,6 +63,8 @@ def render_guide() -> None:
         "- Old rules + **move SL to breakeven at +1R**: about **41 in 100**, +123R. *The best change.*\n"
         "- Strict bigger trend: **41 in 100** but far fewer trades, +38R.\n"
         "- Grade A only: **35 in 100**, about −2R. More checks did **not** mean more wins.\n"
+        "- Closing **half the trade at +1R**, then breakeven: about the same profit (+120R) but **56 in 100** "
+        "trades end in profit instead of 31, with smaller losing runs. A bigger target (1:3) earned *less*.\n"
         "- 4h and 15m signals were roughly break-even or losing, so the bot now alerts on **1h only**.\n\n"
         "No setting gets close to winning most of the time. With 1:2 the plan is to lose about 6 in 10 and "
         "still come out ahead, because each win pays double. Past results don't promise future ones."

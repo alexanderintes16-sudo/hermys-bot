@@ -28,7 +28,9 @@ sleeps or is closed, the robot stops and misses alerts (they still arrive on Tel
 * A tapped alert is opened at market with the same Stop Loss and Take Profit **distances**,
   measured from *your* MT5 price.
 * Lot size = 1% of your balance at the Stop Loss (change `RiskPercent`), capped by `MaxLot`.
-* At +1R it moves the Stop Loss to your entry (breakeven), like the 🔒 Telegram message says.
+* At +1R it **closes half the trade** (banks profit) and moves the Stop Loss to your entry, like the 🔒
+  Telegram message says. Set `PartialClosePct` = 0 to only move the Stop Loss. With 0.01 lot the
+  trade can't be split, so it only moves the Stop Loss.
 * It never needs your MT5 password. Your Telegram bot token is typed into MT5 on your own
   PC/VPS only. It **refuses to run on a real-money account** unless you change
   `AllowRealAccount` to true. Keep it false.

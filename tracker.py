@@ -66,13 +66,16 @@ def register_alert(tracker: dict, sig, opened_utc: datetime, risk_flag: str = ""
 
 
 def check_trade(trade: dict, candles: pd.DataFrame, now_utc: datetime,
-                breakeven_r: Optional[float] = 1.0) -> Tuple[Optional[dict], bool]:
+                breakeven_r: Optional[float] = 1.0,
+                partial: bool = False) -> Tuple[Optional[dict], bool]:
     """Replay 15m candles since the alert.
 
     Returns (closed_trade_or_None, breakeven_reached). With breakeven_r set, once
     price has moved breakeven_r x risk in profit, the stop is treated as moved to
     entry from the next candle on (that's what the breakeven alert tells you to do),
     so a later reversal closes as BREAKEVEN (0R) instead of a LOSS.
+    With partial=True, half the trade is also closed at that point, so the
+    first breakeven_r x 0.5 R is banked (BREAKEVEN = +0.5R, WIN = +1.5R at 1:2).
     """
     opened = datetime.fromisoformat(trade["opened_utc"])
     after = candles[candles.index >= pd.Timestamp(opened)]
@@ -83,6 +86,7 @@ def check_trade(trade: dict, candles: pd.DataFrame, now_utc: datetime,
     if breakeven_r:
         trigger = entry + breakeven_r * risk if buy else entry - breakeven_r * risk
     stop, be = sl, False
+    banked, size = 0.0, 1.0
     for ts, row in after.iterrows():
         hit_sl = row["Low"] <= stop if buy else row["High"] >= stop
         hit_tp = row["High"] >= tp if buy else row["Low"] <= tp
@@ -93,15 +97,18 @@ def check_trade(trade: dict, candles: pd.DataFrame, now_utc: datetime,
                 outcome, exit_price = "WIN", tp
             move = (exit_price - entry) if buy else (entry - exit_price)
             return ({**trade, "outcome": outcome, "exit": exit_price, "be_reached": be,
-                     "closed_utc": ts.to_pydatetime().isoformat(), "r": round(move / risk, 2)}, be)
+                     "partial": size < 1.0, "closed_utc": ts.to_pydatetime().isoformat(),
+                     "r": round(banked + size * move / risk, 2)}, be)
         if trigger is not None and not be:
             if (row["High"] >= trigger) if buy else (row["Low"] <= trigger):
                 be, stop = True, entry
+                if partial:
+                    banked, size = 0.5 * breakeven_r, 0.5
     if now_utc - opened >= MAX_TRADE_AGE:
         last = float(after["Close"].iloc[-1]) if len(after) else entry
         move = (last - entry) if buy else (entry - last)
-        return ({**trade, "outcome": "EXPIRED", "exit": last, "be_reached": be,
-                 "closed_utc": now_utc.isoformat(), "r": round(move / risk, 2)}, be)
+        return ({**trade, "outcome": "EXPIRED", "exit": last, "be_reached": be, "partial": size < 1.0,
+                 "closed_utc": now_utc.isoformat(), "r": round(banked + size * move / risk, 2)}, be)
     return None, be
 
 

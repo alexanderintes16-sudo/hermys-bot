@@ -73,6 +73,13 @@ MetaTrader 5 traders watching **XAUUSD, EURUSD, USDJPY, GBPUSD and BTCUSD**.
 | Grade B or better | 432 | 36.2% | +16R |
 | Grade A only | 111 | 34.5% | −2R |
 
+**Take-profit test (same data, all with breakeven at +1R):** 1:2 (+123R, 31% of trades closed in
+profit), **close half at +1R, rest to 1:2** (+120R, **56%** closed in profit, smaller worst drawdown
+15R vs 17R), 1:3 (+114R, 21%), 1:1.5 (+67R), trailing stops (+90R), tighter 1.0 ATR stop (+25R),
+wider 2.0 ATR stop (+75R). A bigger target did not earn more, so the bot keeps 1:2 and now says
+**close half at +1R** (`PARTIAL_CLOSE`, on by default): about the same profit, with far more trades
+ending green and a smoother ride.
+
 4h was roughly flat (old rules +1R on these three) and 15m lost money (60 days only), so the bot now
 alerts on **1h only**, best 3 symbols, with breakeven alerts on. The grade, strict and session
 filters are left **off by default** because they cut trades without adding profit. No setting wins
@@ -195,6 +202,7 @@ Alert filters (all optional, same Variables tab):
 | `STRICT_TREND` | `false` | `true`: 4h and 1d must both point the trade's way |
 | `SESSIONS_ONLY` | `false` | `true`: only alert during London/New York hours |
 | `BREAKEVEN_ALERT` | `true` | `false` turns off the 🔒 move-to-breakeven message |
+| `PARTIAL_CLOSE` | `true` | At +1R the 🔒 message also says to close half the trade |
 | `MT5_ROBOT` | `false` | `true` adds a 🤖 *Place on MT5* button (needs the robot in [mt5/README.md](mt5/README.md)) |
 
 These are **Variables**, not Secrets, because they're not private.

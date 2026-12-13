@@ -193,6 +193,7 @@ def settings() -> dict:
         "strict_trend": _env_bool("STRICT_TREND", DEFAULT_STRICT_TREND),
         "sessions_only": _env_bool("SESSIONS_ONLY", DEFAULT_SESSIONS_ONLY),
         "breakeven": _env_bool("BREAKEVEN_ALERT", True),
+        "partial": _env_bool("PARTIAL_CLOSE", True),
         "robot": _env_bool("MT5_ROBOT", False),
     }
 
@@ -341,7 +342,9 @@ def format_result(t: dict, book: dict) -> str:
     d = me.SYMBOLS[t["symbol"]]["digits"]
     icon = {"WIN": "✅", "LOSS": "❌", "EXPIRED": "⌛", "BREAKEVEN": "🔒"}[t["outcome"]]
     what = {"WIN": "hit Take Profit", "LOSS": "hit Stop Loss",
-            "BREAKEVEN": "came back to entry after you moved SL to breakeven (no loss)",
+            "BREAKEVEN": ("came back to entry after you closed half at +1R (half the profit kept)"
+                          if t.get("partial") else
+                          "came back to entry after you moved SL to breakeven (no loss)"),
             "EXPIRED": "closed after 7 days without hitting SL or TP"}[t["outcome"]]
     opened = datetime.fromisoformat(t["opened_utc"]).astimezone(se.MANILA_TZ)
     return "\n".join([
@@ -357,20 +360,25 @@ def format_result(t: dict, book: dict) -> str:
     ])
 
 
-def format_breakeven(t: dict) -> str:
+def format_breakeven(t: dict, partial: bool = False) -> str:
     e = html.escape
     d = me.SYMBOLS[t["symbol"]]["digits"]
     return "\n".join([
-        f"🔒 <b>Move your Stop Loss to breakeven</b>: {e(t['symbol'])} {e(t['timeframe'])} {t['direction']}",
+        f"🔒 <b>{'Close half + ' if partial else ''}Move your Stop Loss to breakeven</b>: "
+        f"{e(t['symbol'])} {e(t['timeframe'])} {t['direction']}",
         f"Price is now 1R in profit (entry <code>{t['entry']:.{d}f}</code>).",
-        "In MT5: <b>Trade</b> tab → tap the trade → <b>Modify</b> → set Stop Loss = your entry price → Modify.",
+        *(["1️⃣ In MT5: <b>Trade</b> tab → tap the trade → <b>Close</b> → set Volume to <b>half</b> "
+           "(e.g. 0.02 → 0.01) → Close. That banks half the profit now."] if partial else []),
+        f"{'2️⃣' if partial else ''} In MT5: <b>Trade</b> tab → tap the trade → <b>Modify</b> → "
+        "set Stop Loss = your entry price → Modify.",
         "Now the worst case is about $0 instead of a full loss. Keep the Take Profit as it is.",
+        *(["<i>If your lot is 0.01 it can't be split: just move the Stop Loss.</i>"] if partial else []),
         "<i>Educational only.</i>",
     ])
 
 
 def follow_open_trades(book: dict, now: datetime, token: str, chat_id: str, dry_run: bool,
-                       breakeven: bool = True) -> int:
+                       breakeven: bool = True, partial: bool = False) -> int:
     """Check every open tracked alert against fresh 15m candles."""
     if not book["open"]:
         return 0
@@ -383,7 +391,8 @@ def follow_open_trades(book: dict, now: datetime, token: str, chat_id: str, dry_
             if sym not in candles_cache:
                 candles_cache[sym] = me.fetch_ohlcv(sym, "15m")
             result, be_reached = tk.check_trade(t, candles_cache[sym], now,
-                                                breakeven_r=1.0 if breakeven else None)
+                                                breakeven_r=1.0 if breakeven else None,
+                                                partial=partial)
         except Exception as e:  # noqa: BLE001
             print(f"[tracker] {t['id']}: could not check ({e}); will retry next run")
             still_open.append(t)
@@ -391,7 +400,7 @@ def follow_open_trades(book: dict, now: datetime, token: str, chat_id: str, dry_
         if result is None:
             if be_reached and not t.get("be_alerted"):
                 t["be_alerted"] = now.isoformat()
-                text = format_breakeven(t)
+                text = format_breakeven(t, partial)
                 print(f"[tracker] {t['id']}: breakeven reached")
                 if dry_run:
                     print("----- DRY RUN BREAKEVEN -----\n" + text)
@@ -449,7 +458,7 @@ def main() -> int:
     cfg = settings()
     print(f"[settings] symbols {','.join(cfg['symbols'])} | timeframes {','.join(cfg['timeframes'])} | min grade {cfg['min_grade']} | "
           f"strict trend {cfg['strict_trend']} | London/NY only {cfg['sessions_only']} | "
-          f"breakeven alerts {cfg['breakeven']} | MT5 robot button {cfg['robot']}")
+          f"breakeven alerts {cfg['breakeven']} | close half {cfg['partial']} | MT5 robot button {cfg['robot']}")
     if not dry_run:
         try:
             n = process_button_presses(book, token, chat_id)
@@ -534,7 +543,8 @@ def main() -> int:
                 sent += 1
                 print(f"[telegram] sent {sig.symbol} {sig.timeframe} {sig.direction}")
 
-    closed_now = follow_open_trades(book, now, token, chat_id, dry_run, breakeven=cfg["breakeven"])
+    closed_now = follow_open_trades(book, now, token, chat_id, dry_run, breakeven=cfg["breakeven"],
+                                   partial=cfg["breakeven"] and cfg["partial"])
 
     if not dry_run:
         save_state(state_path, state, now)
