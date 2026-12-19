@@ -1,0 +1,46 @@
+{
+  "open": [],
+  "closed": [
+    {
+      "id": "BTCUSD-1h-SELL-202612121419",
+      "symbol": "BTCUSD",
+      "timeframe": "1h",
+      "direction": "SELL",
+      "entry": 48002.05,
+      "stop_loss": 48479.52,
+      "take_profit": 47047.11,
+      "rr": 2.0,
+      "opened_utc": "2026-12-12T14:19:47.049865+00:00",
+      "risk_flag": "CAUTION (HIGH VOLATILITY / NEWS)",
+      "be_alerted": "2026-12-12T23:57:45.033115+00:00",
+      "outcome": "BREAKEVEN",
+      "exit": 48002.05,
+      "be_reached": true,
+      "closed_utc": "2026-12-13T03:00:00+00:00",
+      "r": 0.0
+    },
+    {
+      "id": "USDJPY-1h-BUY-202612171233",
+      "grade": "C",
+      "score": 2,
+      "message_id": 17,
+      "symbol": "USDJPY",
+      "timeframe": "1h",
+      "direction": "BUY",
+      "entry": 161.812,
+      "stop_loss": 161.627,
+      "take_profit": 162.182,
+      "rr": 2.0,
+      "opened_utc": "2026-12-17T12:33:03.530834+00:00",
+      "risk_flag": "NOT EVALUATED (AI error)",
+      "outcome": "LOSS",
+      "exit": 161.627,
+      "be_reached": false,
+      "partial": false,
+      "closed_utc": "2026-12-17T12:45:00+00:00",
+      "r": -1.0
+    }
+  ],
+  "started_utc": "2026-12-12T09:07:16.448450+00:00",
+  "tg_offset": 802288834
+}
